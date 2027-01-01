@@ -139,7 +139,7 @@ private struct BrowseSectionView: View {
     @ObservedObject var state: AppState
     let assets: [AssetRecord]
     let cullMode: Bool
-    @Binding var contentFocused: Bool
+    @FocusState.Binding var contentFocused: Bool
 
     var body: some View {
         if state.isImportReview {

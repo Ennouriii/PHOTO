@@ -535,10 +535,58 @@ final class AppState: ObservableObject {
         return (isTextEditing, preservesControlArrows, responder is NSButton)
     }
 
+    /// SwiftUI's KeyPress exposes a KeyEquivalent, not an NSEvent key
+    /// code. Map it back to the ANSI codes the pure translator uses.
+    private func shortcutInput(from press: KeyPress) -> ShortcutKeyEvent {
+        let modifiers = ShortcutModifiers(
+            shift: press.modifiers.contains(.shift),
+            command: press.modifiers.contains(.command),
+            control: press.modifiers.contains(.control),
+            option: press.modifiers.contains(.option)
+        )
+        func event(_ code: UInt16, _ characters: String) -> ShortcutKeyEvent {
+            ShortcutKeyEvent(keyCode: code, characters: characters, modifiers: modifiers)
+        }
+        if press.key == .leftArrow { return event(123, press.characters) }
+        if press.key == .rightArrow { return event(124, press.characters) }
+        if press.key == .upArrow { return event(126, press.characters) }
+        if press.key == .downArrow { return event(125, press.characters) }
+        if press.key == .space { return event(49, " ") }
+        if press.key == .return { return event(36, press.characters) }
+        if press.key == .escape { return event(53, press.characters) }
+
+        // Command combos can deliver control characters; drop them and
+        // fall back to the key's description for plain characters.
+        var text = String(press.characters.unicodeScalars.filter { $0.value >= 32 && $0.value != 127 })
+        if text.isEmpty { text = String(describing: press.key) }
+        if let first = text.first {
+            switch first {
+            case "1", "!": return event(18, text)
+            case "2", "@": return event(19, text)
+            case "3", "#": return event(20, text)
+            case "4", "$": return event(21, text)
+            case "5", "%": return event(23, text)
+            case "0", ")": return event(29, text)
+            default: break
+            }
+        }
+        if let first = text.lowercased().first {
+            switch first {
+            case "s": return event(1, text)
+            case "e": return event(14, text)
+            case "r": return event(15, text)
+            case "x": return event(7, text)
+            case "p": return event(35, text)
+            default: break
+            }
+        }
+        return event(0, text)
+    }
+
     func handleKeyPress(_ press: KeyPress) -> Bool {
         let flags = keyboardResponderFlags()
         // A focused AppKit button keeps its native Space/Return activation.
-        if flags.isButton, press.keyCode == 49 || press.keyCode == 36 || press.keyCode == 76 {
+        if flags.isButton, press.key == .space || press.key == .return {
             return false
         }
         let context = ShortcutContext(
@@ -549,20 +597,11 @@ final class AppState: ObservableObject {
             isImportReview: isImportReview,
             preservesControlArrows: flags.preservesControlArrows
         )
-        let input = ShortcutKeyEvent(
-            keyCode: press.keyCode,
-            characters: press.characters,
-            modifiers: ShortcutModifiers(
-                shift: press.modifiers.contains(.shift),
-                command: press.modifiers.contains(.command),
-                control: press.modifiers.contains(.control),
-                option: press.modifiers.contains(.option)
-            )
-        )
+        let input = shortcutInput(from: press)
         let action = KeyboardShortcutTranslator.action(for: input, context: context)
         guard action != .none else { return false }
 
-        if press.isRepeated {
+        if press.isRepeat {
             switch action {
             case .toggleLoupe, .toggleBatchSelection, .openRefine, .togglePick, .toggleReject, .escape,
                  .saveRefineAdjustments, .resetRefineAdjustments, .toggleZoom:
