@@ -351,6 +351,48 @@ final class PHOTOTests: XCTestCase {
         XCTAssertEqual(metadata.colourLabel, .red)
     }
 
+    func testExportPreservesSourceEXIFAndPatchesPixelDimensions() throws {
+        let source = tempRoot.appendingPathComponent("exif-source.jpg")
+        try writeJPEG(url: source, width: 64, height: 48, make: "FUJIFILM", model: "X-H2S", date: "2026:01:02 03:04:05")
+        let destination = tempRoot.appendingPathComponent("delivery-exif", isDirectory: true)
+        let asset = AssetRecord(
+            volumeID: "volume",
+            folderID: "folder",
+            relativePath: "exif-source.jpg",
+            filename: "exif-source.jpg",
+            fileExtension: "jpg",
+            kind: .jpeg,
+            fileSize: 1000,
+            mtimeNS: 1
+        )
+        let item = ExportJobItem(
+            asset: asset,
+            sourceURL: source,
+            available: true,
+            metadata: PhotoMetadata(caption: "EXIF carry"),
+            adjustments: Adjustments(),
+            existingXMPPacket: nil
+        )
+        let preset = ExportPreset(id: "test-exif", name: "Test EXIF", maxBytes: 250_000, maxDimension: 32)
+        let report = ExportService.export(items: [item], destination: destination, preset: preset)
+        XCTAssertEqual(report.exportedCount, 1)
+        let result = try XCTUnwrap(report.results.first)
+        let output = try XCTUnwrap(result.outputPath).withCString { URL(fileURLWithPath: String(cString: $0)) }
+
+        let meta = BrowsePipeline.readImageMetadata(url: output)
+        XCTAssertEqual(meta.make, "FUJIFILM")
+        XCTAssertEqual(meta.model, "X-H2S")
+        XCTAssertEqual(meta.captureTime?.contains("2026-01-02"), true)
+        XCTAssertEqual(meta.width, 32)
+
+        // EXIF pixel dimensions must describe the delivered pixels, not the source.
+        let sourceRef = try XCTUnwrap(CGImageSourceCreateWithURL(output as CFURL, nil))
+        let props = CGImageSourceCopyPropertiesAtIndex(sourceRef, 0, nil) as NSDictionary
+        let exif = props["{Exif}"] as? NSDictionary
+        XCTAssertEqual((exif?["PixelXDimension"] as? NSNumber)?.intValue, meta.width)
+        XCTAssertEqual((exif?["PixelYDimension"] as? NSNumber)?.intValue, meta.height)
+    }
+
     func testOversizeExportAtFloorIsReportedNotClaimedCompliant() throws {
         let source = tempRoot.appendingPathComponent("source2.jpg")
         try writeJPEG(url: source, width: 160, height: 120)

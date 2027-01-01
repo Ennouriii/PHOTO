@@ -182,6 +182,16 @@ public enum ExportService {
             return ExportItemResult(assetID: item.asset.id, filename: item.asset.filename, status: "failed", message: "Could not build metadata: \(error.localizedDescription)")
         }
 
+        // Carry the source JPEG's EXIF APP1 segment into the export so
+        // camera data (make/model/datetime/GPS) survives delivery; the
+        // encoder closure patches pixel dimensions to the delivered size.
+        var exifSegment: Data?
+        if item.asset.kind == .jpeg,
+           let sourceData = try? Data(contentsOf: item.sourceURL),
+           let segment = try? MetadataService.exifSegment(inJPEGData: sourceData) {
+            exifSegment = segment
+        }
+
         let sourceMetadata = BrowsePipeline.readImageMetadata(url: item.sourceURL)
         let baseLongest = max(sourceMetadata.width ?? 0, sourceMetadata.height ?? 0)
         let targetLongest = preset.maxDimension ?? (baseLongest > 0 ? baseLongest : 6000)
@@ -204,7 +214,12 @@ public enum ExportService {
             renderedWidth = image.width
             renderedHeight = image.height
             guard let encoded = jpegData(image: image, quality: quality) else { return nil }
-            return try? MetadataService.replacingXMP(inJPEGData: encoded, packet: packet)
+            var withEXIF = encoded
+            if let exifSegment {
+                let patched = MetadataService.patchedEXIFSegment(exifSegment, width: image.width, height: image.height)
+                withEXIF = (try? MetadataService.insertingEXIF(segment: patched, intoJPEGData: withEXIF)) ?? withEXIF
+            }
+            return try? MetadataService.replacingXMP(inJPEGData: withEXIF, packet: packet)
         }
 
         guard let outcome = findJPEG(maxBytes: preset.maxBytes, qualityFloor: preset.qualityFloor, encode: encode) else {

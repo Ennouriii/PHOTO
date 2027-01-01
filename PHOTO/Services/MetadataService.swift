@@ -28,6 +28,7 @@ public enum MetadataService {
     }
 
     private static let xmpIdentifier = Array("http://ns.adobe.com/xap/1.0/\0".utf8)
+    private static let exifIdentifier: [UInt8] = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00] // "Exif\0\0"
     private static let xmpExtensionIdentifier = Array("http://ns.adobe.com/xmp/extension/\0".utf8)
 
     // MARK: - Public file/metadata APIs
@@ -208,7 +209,91 @@ public enum MetadataService {
 
     private struct JPEGLayout {
         var xmpRange: Range<Int>?
+        var exifRange: Range<Int>?
+        var insertionIndex: Int
         var scanStart: Int
+    }
+
+    /// The complete EXIF APP1 segment (marker included) from a JPEG, if any.
+    public static func exifSegment(inJPEGData data: Data) throws -> Data? {
+        let layout = try jpegLayout(data: data)
+        guard let range = layout.exifRange else { return nil }
+        return Data([UInt8](data)[range])
+    }
+
+    /// Inserts an EXIF APP1 segment after the JFIF APP0 segment when present
+    /// (otherwise right after SOI). No-op if the JPEG already carries EXIF.
+    public static func insertingEXIF(segment exifSegment: Data, intoJPEGData data: Data) throws -> Data {
+        let segmentBytes = [UInt8](exifSegment)
+        guard segmentBytes.count >= 4, segmentBytes[0] == 0xFF, segmentBytes[1] == 0xE1 else {
+            throw MetadataError.message("Not an EXIF APP1 segment")
+        }
+        let layout = try jpegLayout(data: data)
+        guard layout.exifRange == nil else { return data }
+        var bytes = [UInt8](data)
+        bytes.insert(contentsOf: segmentBytes, at: layout.insertionIndex)
+        return Data(bytes)
+    }
+
+    /// Rewrites EXIF PixelXDimension/PixelYDimension (tags 40962/40963) inside
+    /// a copied EXIF segment so they describe the delivered pixels after a
+    /// resize. Malformed segments are returned unchanged.
+    public static func patchedEXIFSegment(_ segment: Data, width: Int, height: Int) -> Data {
+        var bytes = [UInt8](segment)
+        let header = 10 // marker(2) + length(2) + "Exif\0\0"(6)
+        guard bytes.count >= header + 8, width > 0, height > 0 else { return segment }
+        let littleEndian: Bool
+        if bytes[header] == 0x49, bytes[header + 1] == 0x49 {
+            littleEndian = true
+        } else if bytes[header] == 0x42, bytes[header + 1] == 0x42 {
+            littleEndian = false
+        } else {
+            return segment
+        }
+        func u16(at offset: Int) -> Int? {
+            guard offset >= 0, offset + 2 <= bytes.count else { return nil }
+            return littleEndian
+                ? Int(bytes[offset]) | Int(bytes[offset + 1]) << 8
+                : Int(bytes[offset]) << 8 | Int(bytes[offset + 1])
+        }
+        func u32(at offset: Int) -> UInt32? {
+            guard offset >= 0, offset + 4 <= bytes.count else { return nil }
+            var value: UInt32 = 0
+            for i in 0..<4 {
+                let shift: UInt32 = littleEndian ? UInt32(8 * i) : UInt32(8 * (3 - i))
+                value |= UInt32(bytes[offset + i]) << shift
+            }
+            return value
+        }
+        func setU32(at offset: Int, value: UInt32) {
+            for i in 0..<4 {
+                let shift: UInt32 = littleEndian ? UInt32(8 * i) : UInt32(8 * (3 - i))
+                bytes[offset + i] = UInt8((value >> shift) & 0xFF)
+            }
+        }
+        guard u16(at: header + 2) == 42, let ifd0Relative = u32(at: header + 4) else { return segment }
+
+        func patchPixelDimensions(ifdOffsetRelative: Int) -> UInt32? {
+            let base = header + ifdOffsetRelative
+            guard let count = u16(at: base) else { return nil }
+            var exifPointer: UInt32?
+            for i in 0..<count {
+                let entry = base + 2 + i * 12
+                guard let tag = u16(at: entry), let type = u16(at: entry + 2),
+                      let valueCount = u32(at: entry + 4), u32(at: entry + 8) != nil
+                else { return exifPointer }
+                if tag == 34665 { exifPointer = u32(at: entry + 8) }
+                if (tag == 40962 || tag == 40963), type == 4, valueCount == 1 {
+                    setU32(at: entry + 8, value: UInt32(tag == 40962 ? width : height))
+                }
+            }
+            return exifPointer
+        }
+
+        if let exifRelative = patchPixelDimensions(ifdOffsetRelative: Int(ifd0Relative)) {
+            _ = patchPixelDimensions(ifdOffsetRelative: Int(exifRelative))
+        }
+        return Data(bytes)
     }
 
     private static func jpegLayout(data: Data) throws -> JPEGLayout {
@@ -218,6 +303,9 @@ public enum MetadataService {
         }
         var index = 2
         var xmpRange: Range<Int>?
+        var exifRange: Range<Int>?
+        var insertionIndex = 2
+        var seenFirstSegment = false
         while index < bytes.count {
             guard bytes[index] == 0xFF else {
                 throw MetadataError.message("Malformed JPEG segment at byte \(index)")
@@ -229,12 +317,16 @@ public enum MetadataService {
             guard markerIndex < bytes.count else { break }
             let marker = bytes[markerIndex]
             if marker == 0xDA { // SOS: entropy-coded data follows; copy verbatim.
-                return JPEGLayout(xmpRange: xmpRange, scanStart: index)
+                return JPEGLayout(xmpRange: xmpRange, exifRange: exifRange, insertionIndex: insertionIndex, scanStart: index)
             }
             if marker == 0xD9 { // EOI
-                return JPEGLayout(xmpRange: xmpRange, scanStart: index)
+                return JPEGLayout(xmpRange: xmpRange, exifRange: exifRange, insertionIndex: insertionIndex, scanStart: index)
             }
             if marker == 0x01 || (0xD0...0xD7).contains(marker) {
+                if !seenFirstSegment {
+                    seenFirstSegment = true
+                    insertionIndex = markerIndex + 1
+                }
                 index = markerIndex + 1
                 continue
             }
@@ -249,6 +341,12 @@ public enum MetadataService {
             guard segmentEnd <= bytes.count else {
                 throw MetadataError.message("JPEG segment extends beyond end of file")
             }
+            if !seenFirstSegment {
+                seenFirstSegment = true
+                if marker == 0xE0 {
+                    insertionIndex = segmentEnd
+                }
+            }
             if marker == 0xE1 {
                 let payload = Array(bytes[(markerIndex + 3)..<segmentEnd])
                 if payload.starts(with: xmpExtensionIdentifier) {
@@ -257,10 +355,13 @@ public enum MetadataService {
                 if payload.starts(with: xmpIdentifier) {
                     xmpRange = index..<segmentEnd
                 }
+                if payload.starts(with: exifIdentifier), exifRange == nil {
+                    exifRange = index..<segmentEnd
+                }
             }
             index = segmentEnd
         }
-        return JPEGLayout(xmpRange: xmpRange, scanStart: bytes.count)
+        return JPEGLayout(xmpRange: xmpRange, exifRange: exifRange, insertionIndex: insertionIndex, scanStart: bytes.count)
     }
 
     // MARK: - XML document surgery
