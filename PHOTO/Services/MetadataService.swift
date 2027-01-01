@@ -369,7 +369,7 @@ public enum MetadataService {
 
     private static func ensureNamespace(on element: XMLElement, prefix: String, uri: String) {
         if element.namespace(forPrefix: prefix) != nil { return }
-        let node = XMLNode.namespace(withName: prefix, uri: uri) as! XMLNode
+        let node = XMLNode.namespace(withName: prefix, stringValue: uri) as! XMLNode
         element.addNamespace(node)
     }
 
