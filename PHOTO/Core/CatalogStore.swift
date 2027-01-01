@@ -39,7 +39,7 @@ public actor CatalogStore {
     PRAGMA foreign_keys=ON;
     PRAGMA synchronous=FULL;
     PRAGMA busy_timeout=5000;
-    PRAGMA user_version=1;
+    PRAGMA user_version=2;
 
     CREATE TABLE IF NOT EXISTS volumes (
         id                  TEXT PRIMARY KEY,
@@ -115,6 +115,10 @@ public actor CatalogStore {
         gps_lat             REAL,
         gps_lon             REAL,
         source_xmp_hash     TEXT,
+        -- PHOTO 1.3 (schema v2): full PhotoMetadata JSON carrying the
+        -- IPTC Core/Extension fields that have no dedicated columns.
+        -- File + sidecar remain authoritative; this is the cache.
+        extended_json       TEXT,
         read_at             TEXT NOT NULL
     );
 
@@ -230,7 +234,11 @@ public actor CatalogStore {
         let version = try queryInt("PRAGMA user_version")
         if version == 0 {
             try exec(Self.schemaSQL)
-        } else if version != 1 {
+        } else if version == 1 {
+            // v1 → v2 (PHOTO 1.3, P3): one additive column; all v1 data
+            // stays valid and new IPTC fields simply start empty.
+            try exec("ALTER TABLE metadata_cache ADD COLUMN extended_json TEXT; PRAGMA user_version=2;")
+        } else if version != 2 {
             throw CatalogError.message("Unsupported catalog schema version \(version)")
         }
         try seedExportPresetsIfNeeded()
@@ -735,12 +743,12 @@ public actor CatalogStore {
         try exec("BEGIN IMMEDIATE")
         do {
             let stmt = try prepare("""
-            INSERT INTO metadata_cache(asset_id, caption, headline, creator, copyright, description, gps_lat, gps_lon, source_xmp_hash, read_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO metadata_cache(asset_id, caption, headline, creator, copyright, description, gps_lat, gps_lon, source_xmp_hash, extended_json, read_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(asset_id) DO UPDATE SET caption=excluded.caption, headline=excluded.headline,
                 creator=excluded.creator, copyright=excluded.copyright, description=excluded.description,
                 gps_lat=excluded.gps_lat, gps_lon=excluded.gps_lon, source_xmp_hash=excluded.source_xmp_hash,
-                read_at=excluded.read_at
+                extended_json=excluded.extended_json, read_at=excluded.read_at
             """)
             bindText(stmt, 1, assetID)
             bindText(stmt, 2, metadata.caption)
@@ -751,7 +759,9 @@ public actor CatalogStore {
             bindDouble(stmt, 7, metadata.gpsLatitude)
             bindDouble(stmt, 8, metadata.gpsLongitude)
             bindText(stmt, 9, sourceHash)
-            bindText(stmt, 10, ISO8601Clock.nowString())
+            let extendedJSON = (try? JSONEncoder().encode(metadata)).flatMap { String(data: $0, encoding: .utf8) }
+            bindText(stmt, 10, extendedJSON)
+            bindText(stmt, 11, ISO8601Clock.nowString())
             try stepDone(stmt)
             sqlite3_finalize(stmt)
 
@@ -826,6 +836,13 @@ public actor CatalogStore {
         }
         metadata.keywords = keywords
         metadata.hierarchicalKeywords = hierarchical
+        // Schema v2: IPTC fields ride along as JSON. The dedicated
+        // columns above stay authoritative for the core fields they
+        // carry; the extended snapshot contributes everything else.
+        if let extendedJSON, let data = extendedJSON.data(using: .utf8),
+           let extended = try? JSONDecoder().decode(PhotoMetadata.self, from: data) {
+            Self.overlayMetadata(extended, onto: &metadata)
+        }
         return metadata
     }
 
@@ -892,6 +909,40 @@ public actor CatalogStore {
         }
         if let latitude = source.gpsLatitude { target.gpsLatitude = latitude }
         if let longitude = source.gpsLongitude { target.gpsLongitude = longitude }
+        // IPTC (P3): same non-empty-wins patch semantics as above, so
+        // batch edits touch only the fields the patch actually carries.
+        if let value = source.descriptionWriter, !value.isEmpty { target.descriptionWriter = value }
+        if let value = source.instructions, !value.isEmpty { target.instructions = value }
+        if let value = source.creditLine, !value.isEmpty { target.creditLine = value }
+        if let value = source.source, !value.isEmpty { target.source = value }
+        if let value = source.dateCreated, !value.isEmpty { target.dateCreated = value }
+        if let value = source.jobID, !value.isEmpty { target.jobID = value }
+        if let value = source.transmissionReference, !value.isEmpty { target.transmissionReference = value }
+        if let value = source.creatorJobTitle, !value.isEmpty { target.creatorJobTitle = value }
+        if let value = source.creatorEmail, !value.isEmpty { target.creatorEmail = value }
+        if let value = source.creatorPhone, !value.isEmpty { target.creatorPhone = value }
+        if let value = source.creatorWebsite, !value.isEmpty { target.creatorWebsite = value }
+        if let value = source.creatorAddress, !value.isEmpty { target.creatorAddress = value }
+        if let value = source.creatorCity, !value.isEmpty { target.creatorCity = value }
+        if let value = source.creatorStateProvince, !value.isEmpty { target.creatorStateProvince = value }
+        if let value = source.creatorCountry, !value.isEmpty { target.creatorCountry = value }
+        if let value = source.creatorPostalCode, !value.isEmpty { target.creatorPostalCode = value }
+        if !source.copyrightOwners.isEmpty { target.copyrightOwners = source.copyrightOwners }
+        if let value = source.usageTerms, !value.isEmpty { target.usageTerms = value }
+        if let value = source.webStatement, !value.isEmpty { target.webStatement = value }
+        if let value = source.city, !value.isEmpty { target.city = value }
+        if let value = source.stateProvince, !value.isEmpty { target.stateProvince = value }
+        if let value = source.country, !value.isEmpty { target.country = value }
+        if let value = source.countryCode, !value.isEmpty { target.countryCode = value }
+        if let value = source.sublocation, !value.isEmpty { target.sublocation = value }
+        if let value = source.worldRegion, !value.isEmpty { target.worldRegion = value }
+        if let value = source.intellectualGenre, !value.isEmpty { target.intellectualGenre = value }
+        if !source.sceneCodes.isEmpty { target.sceneCodes = source.sceneCodes }
+        if !source.subjectCodes.isEmpty { target.subjectCodes = source.subjectCodes }
+        if !source.personsShown.isEmpty { target.personsShown = source.personsShown }
+        if !source.organisationsShown.isEmpty { target.organisationsShown = source.organisationsShown }
+        if let value = source.modelReleaseStatus, !value.isEmpty { target.modelReleaseStatus = value }
+        if let value = source.propertyReleaseStatus, !value.isEmpty { target.propertyReleaseStatus = value }
     }
 
     /// Batch culling: applies `patch` to every asset immediately in the

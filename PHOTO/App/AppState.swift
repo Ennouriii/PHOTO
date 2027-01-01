@@ -14,6 +14,9 @@ final class AppState: ObservableObject {
     @Published private(set) var isBusy = false
     @Published var statusMessage: String = "Ready"
     @Published var metadataDraft = PhotoMetadata()
+    /// The metadata as last loaded from catalog/file — the Metadata UI
+    /// compares the draft against this to mark modified fields.
+    @Published private(set) var metadataBaseline = PhotoMetadata()
     @Published var adjustmentsDraft = Adjustments()
     /// Live Refine preview, rendered from the draft adjustments through
     /// `RefineService` (shared GPU context, no JPEG round-trip).
@@ -452,6 +455,7 @@ final class AppState: ObservableObject {
         resolved.colourLabel = asset.colourLabel
         resolved.externalLabelRaw = asset.externalLabelRaw
         metadataDraft = resolved
+        metadataBaseline = resolved
     }
 
     private func showAsset(_ asset: AssetRecord) {
@@ -667,6 +671,7 @@ final class AppState: ObservableObject {
             saveAdjustments()
         case .resetRefineAdjustments:
             adjustmentsDraft = Adjustments()
+            scheduleRefineRender()
             statusMessage = "Refine draft reset. Save (⌘S) to persist; the original is never modified."
         case .zoomIn:
             if isLoupePresented { zoomLoupe(by: 1.25) } else { zoomRefine(by: 1.25) }
@@ -988,6 +993,7 @@ final class AppState: ObservableObject {
             largePreviewCache.removeAll()
             importThumbnailCache.removeAll()
             metadataDraft = PhotoMetadata()
+            metadataBaseline = PhotoMetadata()
             adjustmentsDraft = Adjustments()
             refineCGImage = nil
             await reload()
@@ -1089,6 +1095,12 @@ final class AppState: ObservableObject {
         return 3.0 / 2.0
     }
 
+    /// Sendable carrier for a rendered CGImage crossing from the
+    /// detached render task back to the main actor.
+    private struct RefineImageBox: @unchecked Sendable {
+        let image: CGImage?
+    }
+
     /// Forces an immediate preview render (e.g. when entering Refine).
     func renderRefine() {
         scheduleRefineRender(immediate: true)
@@ -1110,12 +1122,13 @@ final class AppState: ObservableObject {
         isRefineRendering = true
         refineRenderTask = Task { [weak self] in
             if !immediate {
-                try? await Task.sleep(nanoseconds: 150_000_000)
+                try? await Task.sleep(for: .milliseconds(150))
             }
             guard !Task.isCancelled else { return }
-            let cgImage = await Task.detached(priority: .userInitiated) { () -> CGImage? in
-                RefineService.render(url: url, adjustments: adjustments, maxDimension: 1600)
+            let boxed = await Task.detached(priority: .userInitiated) { () -> RefineImageBox in
+                RefineImageBox(image: RefineService.render(url: url, adjustments: adjustments, maxDimension: 1600))
             }.value
+            let cgImage = boxed.image
             guard let self, !Task.isCancelled,
                   self.refineRenderGeneration == generation,
                   self.selectedAssetID == assetID

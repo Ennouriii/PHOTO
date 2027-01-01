@@ -53,27 +53,38 @@ unknown-field-preserving XMP writer were audited and are **not** implicated.
   review/export gating), navigator math, documentation uniqueness,
   and flag set/clear persistence.
 
-## Remaining phases (unchanged acceptance criteria)
+## Implemented in v1.3.0 (P1, P2, P3, P4 intake)
 
-- **P1 Refine live pipeline:** drive `RefineService` from draft
-  changes (debounced, GPU `CIContext`, no JPEG round-trip), reorder
-  controls to White Balance → Light → Colour → Detail, remove the
-  Brightness slider (schema v2 tolerant decode), add Highlights,
-  Shadows, Whites, Blacks. Preview/export parity via the one render
-  path.
-- **P2 Geometry:** normalized crop rect + straighten angle in the
-  adjustments record, original-aspect lock by default, crop applied
-  last in-pipeline.
-- **P3 IPTC metadata:** extend `PhotoMetadata` (optional fields for
-  JSON compatibility) with IPTC Core/Extension coverage —
-  DescriptionWriter, Instructions, Creator job title/contact,
-  Copyright Owner/UsageTerms/WebStatement, LocationShown fields,
-  IntellectualGenre, PersonInImage, organizations, DateCreated,
-  CreditLine, Source, ImageSupplier, JobId, transmission reference,
-  Model/PropertyReleaseStatus — mapped through the existing
-  DOM-surgery writer so unknown fields survive; collapsible
-  sections UI with Expand/Collapse All; batch applies non-empty
-  patch fields only.
+- **P1 Refine live pipeline:** sliders drive `RefineService` through a
+  150 ms-debounced, generation-guarded render on one shared GPU
+  `CIContext`; the preview is a CGImage rendered from the CI pipeline
+  directly — no JPEG round-trip, no Render button. Controls are
+  reordered White Balance → Light → Colour → Detail; the Brightness
+  slider is gone (schema v2 keeps the stored value so v1.2.x
+  adjustments render bit-identically); Highlights/Shadows use
+  `CIHighlightShadowAdjust`, Whites/Blacks a computed `CIToneCurve`.
+  Preview and export share `renderCIImage`, so parity holds by
+  construction.
+- **P2 Geometry:** straighten (−15°…15°, clockwise-positive) and a
+  normalized crop rect (width/height/centre) live in the adjustments
+  record, applied last in-pipeline (straighten about the centre, then
+  crop in the straightened frame). The crop aspect lock defaults on
+  and is enforced both at edit time and at render time against the
+  true frame aspect. The v1 geometry UI is slider-driven; an
+  interactive overlay editor remains future work.
+- **P3 IPTC metadata** (`docs/20`): `PhotoMetadata` gained the full
+  IPTC Core set plus the mapped Extension fields (LocationShown
+  structure, PersonInImage, OrganisationInImageName, release
+  statuses) and PLUS Copyright Owner — all through the existing
+  DOM-surgery writer, with total read-back verification. Catalog
+  schema v2 (`user_version` 2, additive `extended_json` column with
+  in-place v1 migration) persists the new fields. The Metadata UI is
+  now collapsible sections (Description / Creator / Rights & usage /
+  Location / Genre, people & subjects / Rating, flag & label) with
+  Expand/Collapse All and orange modified-field dots against the
+  as-loaded baseline. Batch application keeps patch semantics:
+  non-empty fields only.
+- **P4 intake:** see `docs/fixtures/xh2s-raf.md` and `docs/15`.
 - **P4 Real-RAF gate:** samples received (see above); the open item
   is the on-Mac CIRAWFilter measurement via the fixture-gated tests.
   A lossy-compressed RAF sample is still wanted (LibRaw cannot open

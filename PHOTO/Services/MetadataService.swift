@@ -25,6 +25,12 @@ public enum MetadataService {
         static let photoshop = "http://ns.adobe.com/photoshop/1.0/"
         static let lightroom = "http://ns.adobe.com/lightroom/1.0/"
         static let xml = "http://www.w3.org/XML/1998/namespace"
+        // IPTC Photo Metadata Standard (Core + Extension), PLUS for
+        // Copyright Owner, XMP Rights for usage terms — see docs/20.
+        static let iptcCore = "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/"
+        static let iptcExt = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/"
+        static let xmpRights = "http://ns.adobe.com/xap/1.0/rights/"
+        static let plus = "http://ns.useplus.org/ldf/xmp/1.0/"
     }
 
     private static let xmpIdentifier = Array("http://ns.adobe.com/xap/1.0/\0".utf8)
@@ -106,6 +112,53 @@ public enum MetadataService {
             if !subjects.isEmpty { metadata.keywords = subjects }
             let hierarchical = bagItems(in: description, uri: NS.lightroom, localName: "hierarchicalSubject")
             if !hierarchical.isEmpty { metadata.hierarchicalKeywords = hierarchical }
+
+            // IPTC Photo Metadata (Core + Extension, P3 — docs/20).
+            // Legacy flat fields are read first; the Extension
+            // LocationShown structure fills any location still missing.
+            metadata.descriptionWriter = scalar(in: description, uri: NS.photoshop, localName: "CaptionWriter")
+            metadata.instructions = scalar(in: description, uri: NS.photoshop, localName: "Instructions")
+            metadata.creditLine = scalar(in: description, uri: NS.photoshop, localName: "Credit")
+            metadata.source = scalar(in: description, uri: NS.photoshop, localName: "Source")
+            metadata.dateCreated = scalar(in: description, uri: NS.photoshop, localName: "DateCreated")
+                ?? scalar(in: description, uri: NS.xmp, localName: "CreateDate")
+            metadata.jobID = scalar(in: description, uri: NS.iptcCore, localName: "JobID")
+                ?? scalar(in: description, uri: NS.iptcCore, localName: "JobId")
+            metadata.transmissionReference = scalar(in: description, uri: NS.photoshop, localName: "TransmissionReference")
+            metadata.creatorJobTitle = scalar(in: description, uri: NS.photoshop, localName: "AuthorsPosition")
+            metadata.intellectualGenre = scalar(in: description, uri: NS.iptcCore, localName: "IntellectualGenre")
+            metadata.city = scalar(in: description, uri: NS.photoshop, localName: "City")
+            metadata.stateProvince = scalar(in: description, uri: NS.photoshop, localName: "State")
+            metadata.country = scalar(in: description, uri: NS.photoshop, localName: "Country")
+            metadata.countryCode = scalar(in: description, uri: NS.iptcCore, localName: "CountryCode")
+            metadata.sublocation = scalar(in: description, uri: NS.iptcCore, localName: "Location")
+            metadata.sceneCodes = bagItems(in: description, uri: NS.iptcCore, localName: "Scene")
+            metadata.subjectCodes = bagItems(in: description, uri: NS.iptcCore, localName: "SubjectCode")
+            metadata.usageTerms = scalar(in: description, uri: NS.xmpRights, localName: "UsageTerms")
+            metadata.webStatement = scalar(in: description, uri: NS.xmpRights, localName: "WebStatement")
+            metadata.personsShown = bagItems(in: description, uri: NS.iptcExt, localName: "PersonInImage")
+            metadata.organisationsShown = bagItems(in: description, uri: NS.iptcExt, localName: "OrganisationInImageName")
+            metadata.modelReleaseStatus = scalar(in: description, uri: NS.iptcExt, localName: "ModelReleaseStatus")
+            metadata.propertyReleaseStatus = scalar(in: description, uri: NS.iptcExt, localName: "PropertyReleaseStatus")
+            metadata.copyrightOwners = structNames(in: description, uri: NS.plus, localName: "CopyrightOwner", fieldLocalName: "CopyrightOwnerName")
+
+            let contact = structFields(in: description, uri: NS.iptcCore, localName: "CreatorContactInfo")
+            metadata.creatorEmail = contact["CiEmailWork"]
+            metadata.creatorPhone = contact["CiTelWork"]
+            metadata.creatorWebsite = contact["CiUrlWork"]
+            metadata.creatorAddress = contact["CiAdrExtadr"]
+            metadata.creatorCity = contact["CiAdrCity"]
+            metadata.creatorStateProvince = contact["CiAdrRegion"]
+            metadata.creatorCountry = contact["CiAdrCtry"]
+            metadata.creatorPostalCode = contact["CiAdrPcode"]
+
+            let shown = structFields(in: description, uri: NS.iptcExt, localName: "LocationShown")
+            if metadata.city == nil { metadata.city = shown["City"] }
+            if metadata.stateProvince == nil { metadata.stateProvince = shown["ProvinceState"] }
+            if metadata.country == nil { metadata.country = shown["CountryName"] }
+            if metadata.countryCode == nil { metadata.countryCode = shown["CountryCode"] }
+            if metadata.sublocation == nil { metadata.sublocation = shown["Sublocation"] }
+            if metadata.worldRegion == nil { metadata.worldRegion = shown["WorldRegion"] }
         }
         return metadata
     }
@@ -415,6 +468,37 @@ public enum MetadataService {
         try setBag(on: description, qualifiedName: "dc:subject", uri: NS.dc, localName: "subject", values: flatKeywords, useAlt: false)
         try setBag(on: description, qualifiedName: "lr:hierarchicalSubject", uri: NS.lightroom, localName: "hierarchicalSubject", values: metadata.hierarchicalKeywords, useAlt: false)
 
+        // IPTC Photo Metadata (Core + Extension, P3 — docs/20). Flat
+        // fields first, then the structured properties whose writers
+        // own their whole element (contact info, location, PLUS owners).
+        try setAttribute(on: description, qualifiedName: "photoshop:CaptionWriter", uri: NS.photoshop, localName: "CaptionWriter", value: nonEmpty(metadata.descriptionWriter))
+        try setAttribute(on: description, qualifiedName: "photoshop:Instructions", uri: NS.photoshop, localName: "Instructions", value: nonEmpty(metadata.instructions))
+        try setAttribute(on: description, qualifiedName: "photoshop:Credit", uri: NS.photoshop, localName: "Credit", value: nonEmpty(metadata.creditLine))
+        try setAttribute(on: description, qualifiedName: "photoshop:Source", uri: NS.photoshop, localName: "Source", value: nonEmpty(metadata.source))
+        try setAttribute(on: description, qualifiedName: "photoshop:DateCreated", uri: NS.photoshop, localName: "DateCreated", value: nonEmpty(metadata.dateCreated))
+        try setAttribute(on: description, qualifiedName: "Iptc4xmpCore:JobID", uri: NS.iptcCore, localName: "JobID", value: nonEmpty(metadata.jobID))
+        try setAttribute(on: description, qualifiedName: "photoshop:TransmissionReference", uri: NS.photoshop, localName: "TransmissionReference", value: nonEmpty(metadata.transmissionReference))
+        try setAttribute(on: description, qualifiedName: "photoshop:AuthorsPosition", uri: NS.photoshop, localName: "AuthorsPosition", value: nonEmpty(metadata.creatorJobTitle))
+        try setAttribute(on: description, qualifiedName: "Iptc4xmpCore:IntellectualGenre", uri: NS.iptcCore, localName: "IntellectualGenre", value: nonEmpty(metadata.intellectualGenre))
+        try setAttribute(on: description, qualifiedName: "photoshop:City", uri: NS.photoshop, localName: "City", value: nonEmpty(metadata.city))
+        try setAttribute(on: description, qualifiedName: "photoshop:State", uri: NS.photoshop, localName: "State", value: nonEmpty(metadata.stateProvince))
+        try setAttribute(on: description, qualifiedName: "photoshop:Country", uri: NS.photoshop, localName: "Country", value: nonEmpty(metadata.country))
+        try setAttribute(on: description, qualifiedName: "Iptc4xmpCore:CountryCode", uri: NS.iptcCore, localName: "CountryCode", value: nonEmpty(metadata.countryCode))
+        try setAttribute(on: description, qualifiedName: "Iptc4xmpCore:Location", uri: NS.iptcCore, localName: "Location", value: nonEmpty(metadata.sublocation))
+        try setAttribute(on: description, qualifiedName: "xmpRights:WebStatement", uri: NS.xmpRights, localName: "WebStatement", value: nonEmpty(metadata.webStatement))
+        try setAttribute(on: description, qualifiedName: "Iptc4xmpExt:ModelReleaseStatus", uri: NS.iptcExt, localName: "ModelReleaseStatus", value: nonEmpty(metadata.modelReleaseStatus))
+        try setAttribute(on: description, qualifiedName: "Iptc4xmpExt:PropertyReleaseStatus", uri: NS.iptcExt, localName: "PropertyReleaseStatus", value: nonEmpty(metadata.propertyReleaseStatus))
+
+        try setBag(on: description, qualifiedName: "Iptc4xmpCore:Scene", uri: NS.iptcCore, localName: "Scene", values: metadata.sceneCodes, useAlt: false)
+        try setBag(on: description, qualifiedName: "Iptc4xmpCore:SubjectCode", uri: NS.iptcCore, localName: "SubjectCode", values: metadata.subjectCodes, useAlt: false)
+        try setBag(on: description, qualifiedName: "xmpRights:UsageTerms", uri: NS.xmpRights, localName: "UsageTerms", values: metadata.usageTerms.map { [$0] } ?? [], useAlt: true)
+        try setBag(on: description, qualifiedName: "Iptc4xmpExt:PersonInImage", uri: NS.iptcExt, localName: "PersonInImage", values: metadata.personsShown, useAlt: false)
+        try setBag(on: description, qualifiedName: "Iptc4xmpExt:OrganisationInImageName", uri: NS.iptcExt, localName: "OrganisationInImageName", values: metadata.organisationsShown, useAlt: false)
+
+        try setCreatorContactInfo(on: description, metadata: metadata)
+        try setLocationShown(on: description, metadata: metadata)
+        try setCopyrightOwners(on: description, values: metadata.copyrightOwners)
+
         return document
     }
 
@@ -471,6 +555,10 @@ public enum MetadataService {
         ensureNamespace(on: element, prefix: "dc", uri: NS.dc)
         ensureNamespace(on: element, prefix: "photoshop", uri: NS.photoshop)
         ensureNamespace(on: element, prefix: "lr", uri: NS.lightroom)
+        ensureNamespace(on: element, prefix: "Iptc4xmpCore", uri: NS.iptcCore)
+        ensureNamespace(on: element, prefix: "Iptc4xmpExt", uri: NS.iptcExt)
+        ensureNamespace(on: element, prefix: "xmpRights", uri: NS.xmpRights)
+        ensureNamespace(on: element, prefix: "plus", uri: NS.plus)
     }
 
     private static func ensureNamespace(on element: XMLElement, prefix: String, uri: String) {
@@ -540,6 +628,66 @@ public enum MetadataService {
         return []
     }
 
+    /// Collects `uri`-namespaced fields from the given source nodes:
+    /// attributes on the nodes themselves plus child-element text.
+    /// Writers disagree on structure shape, so readers scan all shapes.
+    private static func fieldValues(of sources: [XMLElement], uri: String) -> [String: String] {
+        var result: [String: String] = [:]
+        for source in sources {
+            for attribute in source.attributes ?? [] where attribute.uri == uri {
+                guard let name = attribute.localName else { continue }
+                let value = (attribute.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !value.isEmpty, result[name] == nil { result[name] = value }
+            }
+            for field in (source.children ?? []).compactMap({ $0 as? XMLElement }) where field.uri == uri {
+                guard let name = field.localName else { continue }
+                let value = (field.stringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if !value.isEmpty, result[name] == nil { result[name] = value }
+            }
+        }
+        return result
+    }
+
+    /// Reads an XMP structure property (CreatorContactInfo,
+    /// LocationShown, …) however the writer shaped it: attributes on
+    /// the property element, attributes on a nested rdf:Description,
+    /// child elements, or a Bag/Seq of rdf:li items carrying any of
+    /// those. First non-empty value per field wins.
+    private static func structFields(in element: XMLElement, uri: String, localName: String) -> [String: String] {
+        guard let structElement = child(in: element, uri: uri, localName: localName) else { return [:] }
+        var sources: [XMLElement] = [structElement]
+        for node in structElement.children ?? [] {
+            guard let childElement = node as? XMLElement else { continue }
+            sources.append(childElement)
+            if ["Bag", "Seq", "Alt"].contains(childElement.localName ?? "") {
+                for item in (childElement.children ?? []).compactMap({ $0 as? XMLElement }) where item.localName == "li" {
+                    sources.append(item)
+                    sources.append(contentsOf: (item.children ?? []).compactMap { $0 as? XMLElement })
+                }
+            }
+        }
+        return fieldValues(of: sources, uri: uri)
+    }
+
+    /// Names out of a Seq/Bag-of-structures property (PLUS
+    /// CopyrightOwner): each rdf:li contributes its matching field.
+    private static func structNames(in element: XMLElement, uri: String, localName: String, fieldLocalName: String) -> [String] {
+        guard let structElement = child(in: element, uri: uri, localName: localName) else { return [] }
+        var containers: [XMLElement] = [structElement]
+        containers.append(contentsOf: (structElement.children ?? []).compactMap { $0 as? XMLElement })
+        var names: [String] = []
+        for container in containers {
+            for item in (container.children ?? []).compactMap({ $0 as? XMLElement }) where item.localName == "li" {
+                var sources: [XMLElement] = [item]
+                sources.append(contentsOf: (item.children ?? []).compactMap { $0 as? XMLElement })
+                if let value = fieldValues(of: sources, uri: uri)[fieldLocalName], !value.isEmpty {
+                    names.append(value)
+                }
+            }
+        }
+        return names
+    }
+
     private static func setAttribute(on element: XMLElement, qualifiedName: String, uri: String, localName: String, value: String?) throws {
         if let prefix = prefix(of: qualifiedName) {
             ensureNamespace(on: element, prefix: prefix, uri: uri)
@@ -584,6 +732,102 @@ public enum MetadataService {
         element.addChild(property)
     }
 
+    private static func removeProperty(on element: XMLElement, uri: String, localName: String) {
+        for (index, childNode) in (element.children ?? []).enumerated().reversed() {
+            if let old = childNode as? XMLElement, old.localName == localName, old.uri == uri {
+                element.removeChild(at: index)
+            }
+        }
+    }
+
+    /// CreatorContactInfo as a nested rdf:Description carrying the
+    /// Ci* attributes (the Adobe/Lightroom shape). Replaces the whole
+    /// structure property; absent when no contact field is set.
+    private static func setCreatorContactInfo(on element: XMLElement, metadata: PhotoMetadata) throws {
+        removeProperty(on: element, uri: NS.iptcCore, localName: "CreatorContactInfo")
+        let fields: [(String, String?)] = [
+            ("CiAdrExtadr", metadata.creatorAddress),
+            ("CiAdrCity", metadata.creatorCity),
+            ("CiAdrRegion", metadata.creatorStateProvince),
+            ("CiAdrCtry", metadata.creatorCountry),
+            ("CiAdrPcode", metadata.creatorPostalCode),
+            ("CiEmailWork", metadata.creatorEmail),
+            ("CiTelWork", metadata.creatorPhone),
+            ("CiUrlWork", metadata.creatorWebsite),
+        ]
+        let present = fields.compactMap { name, value -> (String, String)? in
+            guard let value = nonEmpty(value) else { return nil }
+            return (name, value)
+        }
+        guard !present.isEmpty else { return }
+        ensureNamespace(on: element, prefix: "Iptc4xmpCore", uri: NS.iptcCore)
+        let property = XMLElement(name: "Iptc4xmpCore:CreatorContactInfo", uri: NS.iptcCore)
+        let body = XMLElement(name: "rdf:Description", uri: NS.rdf)
+        for (name, value) in present {
+            let attribute = XMLNode.attribute(withName: "Iptc4xmpCore:\(name)", uri: NS.iptcCore, stringValue: value) as! XMLNode
+            body.addAttribute(attribute)
+        }
+        property.addChild(body)
+        element.addChild(property)
+    }
+
+    /// LocationShown as a Bag holding one LocationDetails structure
+    /// (rdf:li rdf:parseType="Resource" with child elements), written
+    /// alongside — and consistent with — the legacy flat location
+    /// fields, so either reader shape sees the same values.
+    private static func setLocationShown(on element: XMLElement, metadata: PhotoMetadata) throws {
+        removeProperty(on: element, uri: NS.iptcExt, localName: "LocationShown")
+        let fields: [(String, String?)] = [
+            ("City", metadata.city),
+            ("ProvinceState", metadata.stateProvince),
+            ("CountryName", metadata.country),
+            ("CountryCode", metadata.countryCode),
+            ("Sublocation", metadata.sublocation),
+            ("WorldRegion", metadata.worldRegion),
+        ]
+        let present = fields.compactMap { name, value -> (String, String)? in
+            guard let value = nonEmpty(value) else { return nil }
+            return (name, value)
+        }
+        guard !present.isEmpty else { return }
+        ensureNamespace(on: element, prefix: "Iptc4xmpExt", uri: NS.iptcExt)
+        let property = XMLElement(name: "Iptc4xmpExt:LocationShown", uri: NS.iptcExt)
+        let bag = XMLElement(name: "rdf:Bag", uri: NS.rdf)
+        let item = XMLElement(name: "rdf:li", uri: NS.rdf)
+        let parseType = XMLNode.attribute(withName: "rdf:parseType", uri: NS.rdf, stringValue: "Resource") as! XMLNode
+        item.addAttribute(parseType)
+        for (name, value) in present {
+            let field = XMLElement(name: "Iptc4xmpExt:\(name)", uri: NS.iptcExt)
+            field.stringValue = value
+            item.addChild(field)
+        }
+        bag.addChild(item)
+        property.addChild(bag)
+        element.addChild(property)
+    }
+
+    /// PLUS CopyrightOwner: a Seq of structures, each carrying its
+    /// CopyrightOwnerName (the shape ExifTool/Lightroom write).
+    private static func setCopyrightOwners(on element: XMLElement, values: [String]) throws {
+        removeProperty(on: element, uri: NS.plus, localName: "CopyrightOwner")
+        let cleaned = values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !cleaned.isEmpty else { return }
+        ensureNamespace(on: element, prefix: "plus", uri: NS.plus)
+        let property = XMLElement(name: "plus:CopyrightOwner", uri: NS.plus)
+        let seq = XMLElement(name: "rdf:Seq", uri: NS.rdf)
+        for value in cleaned {
+            let item = XMLElement(name: "rdf:li", uri: NS.rdf)
+            let parseType = XMLNode.attribute(withName: "rdf:parseType", uri: NS.rdf, stringValue: "Resource") as! XMLNode
+            item.addAttribute(parseType)
+            let name = XMLElement(name: "plus:CopyrightOwnerName", uri: NS.plus)
+            name.stringValue = value
+            item.addChild(name)
+            seq.addChild(item)
+        }
+        property.addChild(seq)
+        element.addChild(property)
+    }
+
     private static func nonEmpty(_ value: String?) -> String? {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
         return value
@@ -607,6 +851,39 @@ public enum MetadataService {
         }
         if let latitude = source.gpsLatitude { target.gpsLatitude = latitude }
         if let longitude = source.gpsLongitude { target.gpsLongitude = longitude }
+        // IPTC (P3): non-empty source fields win, mirroring the above.
+        if let value = nonEmpty(source.descriptionWriter) { target.descriptionWriter = value }
+        if let value = nonEmpty(source.instructions) { target.instructions = value }
+        if let value = nonEmpty(source.creditLine) { target.creditLine = value }
+        if let value = nonEmpty(source.source) { target.source = value }
+        if let value = nonEmpty(source.dateCreated) { target.dateCreated = value }
+        if let value = nonEmpty(source.jobID) { target.jobID = value }
+        if let value = nonEmpty(source.transmissionReference) { target.transmissionReference = value }
+        if let value = nonEmpty(source.creatorJobTitle) { target.creatorJobTitle = value }
+        if let value = nonEmpty(source.creatorEmail) { target.creatorEmail = value }
+        if let value = nonEmpty(source.creatorPhone) { target.creatorPhone = value }
+        if let value = nonEmpty(source.creatorWebsite) { target.creatorWebsite = value }
+        if let value = nonEmpty(source.creatorAddress) { target.creatorAddress = value }
+        if let value = nonEmpty(source.creatorCity) { target.creatorCity = value }
+        if let value = nonEmpty(source.creatorStateProvince) { target.creatorStateProvince = value }
+        if let value = nonEmpty(source.creatorCountry) { target.creatorCountry = value }
+        if let value = nonEmpty(source.creatorPostalCode) { target.creatorPostalCode = value }
+        if !source.copyrightOwners.isEmpty { target.copyrightOwners = source.copyrightOwners }
+        if let value = nonEmpty(source.usageTerms) { target.usageTerms = value }
+        if let value = nonEmpty(source.webStatement) { target.webStatement = value }
+        if let value = nonEmpty(source.city) { target.city = value }
+        if let value = nonEmpty(source.stateProvince) { target.stateProvince = value }
+        if let value = nonEmpty(source.country) { target.country = value }
+        if let value = nonEmpty(source.countryCode) { target.countryCode = value }
+        if let value = nonEmpty(source.sublocation) { target.sublocation = value }
+        if let value = nonEmpty(source.worldRegion) { target.worldRegion = value }
+        if let value = nonEmpty(source.intellectualGenre) { target.intellectualGenre = value }
+        if !source.sceneCodes.isEmpty { target.sceneCodes = source.sceneCodes }
+        if !source.subjectCodes.isEmpty { target.subjectCodes = source.subjectCodes }
+        if !source.personsShown.isEmpty { target.personsShown = source.personsShown }
+        if !source.organisationsShown.isEmpty { target.organisationsShown = source.organisationsShown }
+        if let value = nonEmpty(source.modelReleaseStatus) { target.modelReleaseStatus = value }
+        if let value = nonEmpty(source.propertyReleaseStatus) { target.propertyReleaseStatus = value }
     }
 
     private static func verify(_ parsed: PhotoMetadata, matches expected: PhotoMetadata) throws {
@@ -630,6 +907,42 @@ public enum MetadataService {
         let parsedKeywords = Set(flattenedKeywords(parsed))
         try check(parsedKeywords == expectedKeywords, "keywords")
         try check(Set(parsed.hierarchicalKeywords) == Set(expected.hierarchicalKeywords), "hierarchical keywords")
+        // IPTC (P3): every field the writer emits must read back equal.
+        try check(nonEmpty(parsed.descriptionWriter) == nonEmpty(expected.descriptionWriter), "description writer")
+        try check(nonEmpty(parsed.instructions) == nonEmpty(expected.instructions), "instructions")
+        try check(nonEmpty(parsed.creditLine) == nonEmpty(expected.creditLine), "credit line")
+        try check(nonEmpty(parsed.source) == nonEmpty(expected.source), "source")
+        try check(nonEmpty(parsed.dateCreated) == nonEmpty(expected.dateCreated), "date created")
+        try check(nonEmpty(parsed.jobID) == nonEmpty(expected.jobID), "job ID")
+        try check(nonEmpty(parsed.transmissionReference) == nonEmpty(expected.transmissionReference), "transmission reference")
+        try check(nonEmpty(parsed.creatorJobTitle) == nonEmpty(expected.creatorJobTitle), "creator job title")
+        try check(nonEmpty(parsed.creatorEmail) == nonEmpty(expected.creatorEmail), "creator email")
+        try check(nonEmpty(parsed.creatorPhone) == nonEmpty(expected.creatorPhone), "creator phone")
+        try check(nonEmpty(parsed.creatorWebsite) == nonEmpty(expected.creatorWebsite), "creator website")
+        try check(nonEmpty(parsed.creatorAddress) == nonEmpty(expected.creatorAddress), "creator address")
+        try check(nonEmpty(parsed.creatorCity) == nonEmpty(expected.creatorCity), "creator city")
+        try check(nonEmpty(parsed.creatorStateProvince) == nonEmpty(expected.creatorStateProvince), "creator state/province")
+        try check(nonEmpty(parsed.creatorCountry) == nonEmpty(expected.creatorCountry), "creator country")
+        try check(nonEmpty(parsed.creatorPostalCode) == nonEmpty(expected.creatorPostalCode), "creator postal code")
+        try check(nonEmpty(parsed.usageTerms) == nonEmpty(expected.usageTerms), "usage terms")
+        try check(nonEmpty(parsed.webStatement) == nonEmpty(expected.webStatement), "web statement")
+        try check(nonEmpty(parsed.city) == nonEmpty(expected.city), "city")
+        try check(nonEmpty(parsed.stateProvince) == nonEmpty(expected.stateProvince), "state/province")
+        try check(nonEmpty(parsed.country) == nonEmpty(expected.country), "country")
+        try check(nonEmpty(parsed.countryCode) == nonEmpty(expected.countryCode), "country code")
+        try check(nonEmpty(parsed.sublocation) == nonEmpty(expected.sublocation), "sublocation")
+        try check(nonEmpty(parsed.worldRegion) == nonEmpty(expected.worldRegion), "world region")
+        try check(nonEmpty(parsed.intellectualGenre) == nonEmpty(expected.intellectualGenre), "intellectual genre")
+        try check(nonEmpty(parsed.modelReleaseStatus) == nonEmpty(expected.modelReleaseStatus), "model release status")
+        try check(nonEmpty(parsed.propertyReleaseStatus) == nonEmpty(expected.propertyReleaseStatus), "property release status")
+        func cleaned(_ values: [String]) -> [String] {
+            values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        }
+        try check(cleaned(parsed.copyrightOwners) == cleaned(expected.copyrightOwners), "copyright owners")
+        try check(cleaned(parsed.sceneCodes) == cleaned(expected.sceneCodes), "scene codes")
+        try check(cleaned(parsed.subjectCodes) == cleaned(expected.subjectCodes), "subject codes")
+        try check(cleaned(parsed.personsShown) == cleaned(expected.personsShown), "persons shown")
+        try check(cleaned(parsed.organisationsShown) == cleaned(expected.organisationsShown), "organisations shown")
     }
 
     // MARK: - Atomic writes with backup

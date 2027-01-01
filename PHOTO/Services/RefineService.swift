@@ -17,8 +17,15 @@ import ImageIO
 public enum RefineService {
     /// One shared GPU context. Creating a CIContext per render (the
     /// pre-1.3 behaviour) recompiled kernels on every slider tick and
-    /// made live preview impractical. CIContext is thread-safe.
-    private static let ciContext = CIContext(options: nil)
+    /// made live preview impractical. CIContext is documented
+    /// thread-safe; the box gives it a Sendable home under Swift 6
+    /// strict concurrency.
+    private static let ciContextBox = CIContextBox()
+    private static var ciContext: CIContext { ciContextBox.context }
+
+    private final class CIContextBox: @unchecked Sendable {
+        let context = CIContext(options: nil)
+    }
 
     /// Renders (and downscales to `maxDimension` when given) and
     /// materialises a CGImage. This is the export/test entry point.

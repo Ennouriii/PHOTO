@@ -95,6 +95,66 @@ public struct PhotoMetadata: Codable, Equatable, Sendable {
     public var gpsLatitude: Double?
     public var gpsLongitude: Double?
 
+    // MARK: IPTC Photo Metadata (Core + Extension), PHOTO 1.3 (P3).
+    // Optional/array fields appended after the v1 set so existing
+    // initialisers and stored JSON keep decoding unchanged. The XMP
+    // mapping for every field lives in MetadataService (docs/20).
+    /// IPTC "Description Writer" (photoshop:CaptionWriter).
+    public var descriptionWriter: String?
+    /// IPTC "Editorial Instructions" (photoshop:Instructions).
+    public var instructions: String?
+    /// IPTC "Credit Line" (photoshop:Credit).
+    public var creditLine: String?
+    /// IPTC "Source" (photoshop:Source).
+    public var source: String?
+    /// IPTC "Date Created", ISO 8601 (photoshop:DateCreated).
+    public var dateCreated: String?
+    /// IPTC "Job Identifier" (Iptc4xmpCore:JobID).
+    public var jobID: String?
+    /// IPTC "Transmission Reference" (photoshop:TransmissionReference).
+    public var transmissionReference: String?
+    /// Creator's job title (photoshop:AuthorsPosition).
+    public var creatorJobTitle: String?
+    // CreatorContactInfo structure (Iptc4xmpCore:CreatorContactInfo).
+    public var creatorEmail: String?
+    public var creatorPhone: String?
+    public var creatorWebsite: String?
+    public var creatorAddress: String?
+    public var creatorCity: String?
+    public var creatorStateProvince: String?
+    public var creatorCountry: String?
+    public var creatorPostalCode: String?
+    /// PLUS Copyright Owner names (plus:CopyrightOwner/CopyrightOwnerName).
+    public var copyrightOwners: [String] = []
+    /// Rights usage terms (xmpRights:UsageTerms, Lang Alt).
+    public var usageTerms: String?
+    /// Rights web statement URL (xmpRights:WebStatement).
+    public var webStatement: String?
+    // Location shown: legacy IPTC Core fields (photoshop:City/State/Country,
+    // Iptc4xmpCore:CountryCode/Location), mirrored into the Extension
+    // LocationShown structure on write and read back from either.
+    public var city: String?
+    public var stateProvince: String?
+    public var country: String?
+    public var countryCode: String?
+    public var sublocation: String?
+    /// Extension LocationShown WorldRegion.
+    public var worldRegion: String?
+    /// IPTC "Intellectual Genre" (Iptc4xmpCore:IntellectualGenre).
+    public var intellectualGenre: String?
+    /// IPTC Scene codes (Iptc4xmpCore:Scene bag).
+    public var sceneCodes: [String] = []
+    /// IPTC Subject codes (Iptc4xmpCore:SubjectCode bag).
+    public var subjectCodes: [String] = []
+    /// Extension "Person Shown" names (Iptc4xmpExt:PersonInImage bag).
+    public var personsShown: [String] = []
+    /// Extension featured organisation names (…:OrganisationInImageName bag).
+    public var organisationsShown: [String] = []
+    /// Extension closed-choice release statuses (…:ModelReleaseStatus /
+    /// …:PropertyReleaseStatus).
+    public var modelReleaseStatus: String?
+    public var propertyReleaseStatus: String?
+
     public init(
         caption: String? = nil,
         headline: String? = nil,
@@ -107,7 +167,39 @@ public struct PhotoMetadata: Codable, Equatable, Sendable {
         colourLabel: ColourLabel? = nil,
         externalLabelRaw: String? = nil,
         gpsLatitude: Double? = nil,
-        gpsLongitude: Double? = nil
+        gpsLongitude: Double? = nil,
+        descriptionWriter: String? = nil,
+        instructions: String? = nil,
+        creditLine: String? = nil,
+        source: String? = nil,
+        dateCreated: String? = nil,
+        jobID: String? = nil,
+        transmissionReference: String? = nil,
+        creatorJobTitle: String? = nil,
+        creatorEmail: String? = nil,
+        creatorPhone: String? = nil,
+        creatorWebsite: String? = nil,
+        creatorAddress: String? = nil,
+        creatorCity: String? = nil,
+        creatorStateProvince: String? = nil,
+        creatorCountry: String? = nil,
+        creatorPostalCode: String? = nil,
+        copyrightOwners: [String] = [],
+        usageTerms: String? = nil,
+        webStatement: String? = nil,
+        city: String? = nil,
+        stateProvince: String? = nil,
+        country: String? = nil,
+        countryCode: String? = nil,
+        sublocation: String? = nil,
+        worldRegion: String? = nil,
+        intellectualGenre: String? = nil,
+        sceneCodes: [String] = [],
+        subjectCodes: [String] = [],
+        personsShown: [String] = [],
+        organisationsShown: [String] = [],
+        modelReleaseStatus: String? = nil,
+        propertyReleaseStatus: String? = nil
     ) {
         self.caption = caption
         self.headline = headline
@@ -121,6 +213,38 @@ public struct PhotoMetadata: Codable, Equatable, Sendable {
         self.externalLabelRaw = externalLabelRaw
         self.gpsLatitude = gpsLatitude
         self.gpsLongitude = gpsLongitude
+        self.descriptionWriter = descriptionWriter
+        self.instructions = instructions
+        self.creditLine = creditLine
+        self.source = source
+        self.dateCreated = dateCreated
+        self.jobID = jobID
+        self.transmissionReference = transmissionReference
+        self.creatorJobTitle = creatorJobTitle
+        self.creatorEmail = creatorEmail
+        self.creatorPhone = creatorPhone
+        self.creatorWebsite = creatorWebsite
+        self.creatorAddress = creatorAddress
+        self.creatorCity = creatorCity
+        self.creatorStateProvince = creatorStateProvince
+        self.creatorCountry = creatorCountry
+        self.creatorPostalCode = creatorPostalCode
+        self.copyrightOwners = copyrightOwners
+        self.usageTerms = usageTerms
+        self.webStatement = webStatement
+        self.city = city
+        self.stateProvince = stateProvince
+        self.country = country
+        self.countryCode = countryCode
+        self.sublocation = sublocation
+        self.worldRegion = worldRegion
+        self.intellectualGenre = intellectualGenre
+        self.sceneCodes = sceneCodes
+        self.subjectCodes = subjectCodes
+        self.personsShown = personsShown
+        self.organisationsShown = organisationsShown
+        self.modelReleaseStatus = modelReleaseStatus
+        self.propertyReleaseStatus = propertyReleaseStatus
     }
 
     public var effectiveLabelRaw: String? {
@@ -133,6 +257,18 @@ public struct PhotoMetadata: Codable, Equatable, Sendable {
             && keywords.isEmpty && hierarchicalKeywords.isEmpty && rating == nil
             && flag == nil && colourLabel == nil && externalLabelRaw == nil
             && gpsLatitude == nil && gpsLongitude == nil
+            && descriptionWriter == nil && instructions == nil && creditLine == nil
+            && source == nil && dateCreated == nil && jobID == nil
+            && transmissionReference == nil && creatorJobTitle == nil
+            && creatorEmail == nil && creatorPhone == nil && creatorWebsite == nil
+            && creatorAddress == nil && creatorCity == nil && creatorStateProvince == nil
+            && creatorCountry == nil && creatorPostalCode == nil
+            && copyrightOwners.isEmpty && usageTerms == nil && webStatement == nil
+            && city == nil && stateProvince == nil && country == nil
+            && countryCode == nil && sublocation == nil && worldRegion == nil
+            && intellectualGenre == nil && sceneCodes.isEmpty && subjectCodes.isEmpty
+            && personsShown.isEmpty && organisationsShown.isEmpty
+            && modelReleaseStatus == nil && propertyReleaseStatus == nil
     }
 }
 

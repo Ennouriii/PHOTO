@@ -1450,4 +1450,165 @@ final class PHOTOTests: XCTestCase {
         XCTAssertEqual(loaded.colourLabel, .red)
         XCTAssertEqual(try FileFingerprint.sha256Hex(url: copy), before, "RAW metadata lives in the sidecar; the original bytes are untouched")
     }
+
+    // MARK: - IPTC metadata (P3, docs/20)
+
+    private func iptcRichMetadata() -> PhotoMetadata {
+        PhotoMetadata(
+            caption: "IPTC probe caption",
+            headline: "Probe headline",
+            creator: "Probe Creator",
+            copyright: "© Probe",
+            keywords: ["probe", "iptc"],
+            hierarchicalKeywords: ["Probe|IPTC"],
+            rating: 3,
+            colourLabel: .green,
+            descriptionWriter: "Writer One",
+            instructions: "Embargo until Friday",
+            creditLine: "Probe Wire",
+            source: "Probe Source",
+            dateCreated: "2026-12-17T09:37:41+01:00",
+            jobID: "JOB-42",
+            transmissionReference: "TR-7",
+            creatorJobTitle: "Staff Photographer",
+            creatorEmail: "creator@example.com",
+            creatorPhone: "+216 00 000 000",
+            creatorWebsite: "https://example.com",
+            creatorAddress: "1 Probe Street",
+            creatorCity: "Tunis",
+            creatorStateProvince: "Tunis Governorate",
+            creatorCountry: "Tunisia",
+            creatorPostalCode: "1001",
+            copyrightOwners: ["Probe Creator"],
+            usageTerms: "Editorial use only",
+            webStatement: "https://example.com/rights",
+            city: "La Goulette",
+            stateProvince: "Tunis Governorate",
+            country: "Tunisia",
+            countryCode: "TN",
+            sublocation: "Old Port",
+            worldRegion: "North Africa",
+            intellectualGenre: "News",
+            sceneCodes: ["0101000"],
+            subjectCodes: ["17001000"],
+            personsShown: ["Ada Probe", "Grace Probe"],
+            organisationsShown: ["Probe Org"],
+            modelReleaseStatus: "Model Release on File",
+            propertyReleaseStatus: "No Property Release"
+        )
+    }
+
+    private func assertIPTCFieldsEqual(_ loaded: PhotoMetadata, _ expected: PhotoMetadata, file: StaticString = #filePath, line: UInt = #line) {
+        func eq<T: Equatable>(_ actual: T, _ wanted: T, _ label: String) {
+            XCTAssertEqual(actual, wanted, label, file: file, line: line)
+        }
+        eq(loaded.descriptionWriter, expected.descriptionWriter, "descriptionWriter")
+        eq(loaded.instructions, expected.instructions, "instructions")
+        eq(loaded.creditLine, expected.creditLine, "creditLine")
+        eq(loaded.source, expected.source, "source")
+        eq(loaded.dateCreated, expected.dateCreated, "dateCreated")
+        eq(loaded.jobID, expected.jobID, "jobID")
+        eq(loaded.transmissionReference, expected.transmissionReference, "transmissionReference")
+        eq(loaded.creatorJobTitle, expected.creatorJobTitle, "creatorJobTitle")
+        eq(loaded.creatorEmail, expected.creatorEmail, "creatorEmail")
+        eq(loaded.creatorPhone, expected.creatorPhone, "creatorPhone")
+        eq(loaded.creatorWebsite, expected.creatorWebsite, "creatorWebsite")
+        eq(loaded.creatorAddress, expected.creatorAddress, "creatorAddress")
+        eq(loaded.creatorCity, expected.creatorCity, "creatorCity")
+        eq(loaded.creatorStateProvince, expected.creatorStateProvince, "creatorStateProvince")
+        eq(loaded.creatorCountry, expected.creatorCountry, "creatorCountry")
+        eq(loaded.creatorPostalCode, expected.creatorPostalCode, "creatorPostalCode")
+        eq(loaded.copyrightOwners, expected.copyrightOwners, "copyrightOwners")
+        eq(loaded.usageTerms, expected.usageTerms, "usageTerms")
+        eq(loaded.webStatement, expected.webStatement, "webStatement")
+        eq(loaded.city, expected.city, "city")
+        eq(loaded.stateProvince, expected.stateProvince, "stateProvince")
+        eq(loaded.country, expected.country, "country")
+        eq(loaded.countryCode, expected.countryCode, "countryCode")
+        eq(loaded.sublocation, expected.sublocation, "sublocation")
+        eq(loaded.worldRegion, expected.worldRegion, "worldRegion")
+        eq(loaded.intellectualGenre, expected.intellectualGenre, "intellectualGenre")
+        eq(loaded.sceneCodes, expected.sceneCodes, "sceneCodes")
+        eq(loaded.subjectCodes, expected.subjectCodes, "subjectCodes")
+        eq(loaded.personsShown, expected.personsShown, "personsShown")
+        eq(loaded.organisationsShown, expected.organisationsShown, "organisationsShown")
+        eq(loaded.modelReleaseStatus, expected.modelReleaseStatus, "modelReleaseStatus")
+        eq(loaded.propertyReleaseStatus, expected.propertyReleaseStatus, "propertyReleaseStatus")
+    }
+
+    func testIPTCMetadataSidecarRoundTripPreservesAllFieldsAndUnknowns() throws {
+        let raf = tempRoot.appendingPathComponent("iptc-probe.RAF")
+        try Data("not a real RAF".utf8).write(to: raf)
+        // Pre-seed unknown fields from another tool; DOM surgery must carry them through.
+        let seed = """
+        <?xpacket begin="\u{feff}" id="W5M0MpCehiHzreSzNTczkc9"?>
+        <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:PixelXDimension="4416" xmlns:custom="http://example.com/custom/" custom:KeepMe="yes"/></rdf:RDF></x:xmpmeta>
+        <?xpacket end="w"?>
+        """
+        try Data(seed.utf8).write(to: MetadataService.sidecarURL(for: raf))
+
+        let expected = iptcRichMetadata()
+        _ = try MetadataService.writeSidecar(
+            metadata: expected,
+            for: raf,
+            backupDirectory: tempRoot.appendingPathComponent("backups", isDirectory: true)
+        )
+        let packet = String(decoding: try Data(contentsOf: MetadataService.sidecarURL(for: raf)), as: UTF8.self)
+        XCTAssertTrue(packet.contains("KeepMe"), "unknown fields must survive the write")
+        XCTAssertTrue(packet.contains("PixelXDimension"), "unknown namespaces must survive the write")
+
+        let loaded = MetadataService.loadMetadata(for: raf)
+        assertIPTCFieldsEqual(loaded, expected)
+        XCTAssertEqual(loaded.caption, expected.caption)
+        XCTAssertEqual(loaded.headline, expected.headline)
+        XCTAssertEqual(loaded.creator, expected.creator)
+        XCTAssertEqual(loaded.copyright, expected.copyright)
+        XCTAssertEqual(loaded.rating, 3)
+        XCTAssertEqual(loaded.colourLabel, .green)
+        XCTAssertTrue(loaded.keywords.contains("probe"))
+    }
+
+    func testIPTCMetadataEmbedsInJPEGOriginal() throws {
+        let file = tempRoot.appendingPathComponent("iptc-embed.jpg")
+        try writeJPEG(url: file, width: 96, height: 64)
+        let expected = iptcRichMetadata()
+        _ = try MetadataService.embed(
+            metadata: expected,
+            intoJPEGAt: file,
+            backupDirectory: tempRoot.appendingPathComponent("backups", isDirectory: true)
+        )
+        let loaded = try MetadataService.readEmbeddedMetadata(jpegURL: file)
+        assertIPTCFieldsEqual(loaded, expected)
+        XCTAssertEqual(loaded.caption, expected.caption)
+    }
+
+    func testIPTCBatchPatchAppliesOnlyNonEmptyFieldsAndPersists() async throws {
+        let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog-iptc.sqlite3"))
+        let volumeID = try await store.registerVolume(VolumeCandidate(volumeUUID: "iptc-vol", name: "IptcVol", rootPath: tempRoot.path))
+        let folderID = try await store.folderID(volumeID: volumeID, relativePath: "iptc")
+        let assetID = "iptc-asset"
+        _ = try await store.upsertAsset(AssetRecord(
+            id: assetID, volumeID: volumeID, folderID: folderID,
+            relativePath: "iptc/IPTC.jpg", filename: "IPTC.jpg", fileExtension: "jpg",
+            kind: .jpeg, fileSize: 100, mtimeNS: 1, fingerprintSHA256: "h-iptc"
+        ))
+        try await store.replaceMetadata(assetID: assetID, metadata: PhotoMetadata(caption: "Keep me"), sourceHash: nil)
+
+        var patch = PhotoMetadata()
+        patch.city = "La Goulette"
+        patch.personsShown = ["Ada Probe"]
+        patch.modelReleaseStatus = "Unknown"
+        let queued = try await store.queueBatchMetadata(assetIDs: [assetID], patch: patch)
+        XCTAssertEqual(queued, 1)
+
+        let merged = try await store.metadata(assetID: assetID)
+        XCTAssertEqual(merged?.caption, "Keep me", "empty patch fields must not clobber existing values")
+        XCTAssertEqual(merged?.city, "La Goulette")
+        XCTAssertEqual(merged?.personsShown, ["Ada Probe"])
+        XCTAssertEqual(merged?.modelReleaseStatus, "Unknown")
+
+        let pending = try await store.pendingMetadataWrites()
+        XCTAssertEqual(pending.first?.metadata.city, "La Goulette")
+        XCTAssertEqual(pending.first?.metadata.personsShown, ["Ada Probe"])
+    }
 }
