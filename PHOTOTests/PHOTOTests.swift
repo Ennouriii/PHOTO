@@ -57,7 +57,8 @@ final class PHOTOTests: XCTestCase {
 
     func testCatalogCreatesSchemaAndPreservesUserFieldsOnRescan() async throws {
         let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog.sqlite3"))
-        XCTAssertEqual(try await store.integrityCheck(), "ok")
+        let integrity = try await store.integrityCheck()
+        XCTAssertEqual(integrity, "ok")
 
         let root = tempRoot.appendingPathComponent("SSD", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -82,7 +83,8 @@ final class PHOTOTests: XCTestCase {
         XCTAssertEqual(rescanned.id, asset.id)
         XCTAssertEqual(rescanned.rating, 5)
         XCTAssertEqual(rescanned.colourLabel, .blue)
-        XCTAssertEqual(try await store.assets().count, 1)
+        let assetCount = try await store.assets().count
+        XCTAssertEqual(assetCount, 1)
     }
 
     // MARK: - Ingest + Browse
@@ -252,7 +254,8 @@ final class PHOTOTests: XCTestCase {
 
         let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog.sqlite3"))
         _ = try await IngestService.scan(folderURL: oldFolder, volumeRootOverride: oldRoot, store: store)
-        let asset = try XCTUnwrap(try await store.assets().first)
+        let indexed = try await store.assets()
+        let asset = try XCTUnwrap(indexed.first)
         let moved = newFolder.appendingPathComponent("DSC0001.RAF")
         try FileManager.default.moveItem(at: original, to: moved)
 
