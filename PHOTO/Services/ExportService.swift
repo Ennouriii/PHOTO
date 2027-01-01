@@ -27,6 +27,49 @@ public struct ExportJobItem: Sendable {
     }
 }
 
+public struct ExportFilenameContext: Sendable {
+    public var originalFilename: String
+    public var sequence: Int
+    public var captureDate: Date?
+    public var assetID: String
+
+    public init(originalFilename: String, sequence: Int, captureDate: Date?, assetID: String) {
+        self.originalFilename = originalFilename
+        self.sequence = sequence
+        self.captureDate = captureDate
+        self.assetID = assetID
+    }
+}
+
+/// Thread-safe progress/cancellation hand-off between the UI and a
+/// detached export task.
+public final class ExportProgressBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completedCount = 0
+    private var cancelledFlag = false
+    private var finishedFlag = false
+
+    public init() {}
+
+    public func reset() {
+        lock.withLock {
+            completedCount = 0
+            cancelledFlag = false
+            finishedFlag = false
+        }
+    }
+
+    public func update(completed: Int) {
+        lock.withLock { completedCount = completed }
+    }
+
+    public var completed: Int { lock.withLock { completedCount } }
+    public var isCancelled: Bool { lock.withLock { cancelledFlag } }
+    public func cancel() { lock.withLock { cancelledFlag = true } }
+    public var isFinished: Bool { lock.withLock { finishedFlag } }
+    public func finish() { lock.withLock { finishedFlag = true } }
+}
+
 public struct ExportItemResult: Identifiable, Codable, Equatable, Sendable {
     public var id: String = UUID().uuidString
     public var assetID: String
@@ -143,7 +186,10 @@ public enum ExportService {
         items: [ExportJobItem],
         destination: URL,
         preset: ExportPreset,
-        allowOversizeAtFloor: Bool = false
+        allowOversizeAtFloor: Bool = false,
+        filenameTemplate: String? = nil,
+        progress: (@Sendable (Int, Int) -> Void)? = nil,
+        isCancelled: (@Sendable () -> Bool)? = nil
     ) -> ExportReport {
         do {
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
@@ -154,8 +200,19 @@ public enum ExportService {
         }
 
         var results: [ExportItemResult] = []
-        for item in items {
-            results.append(exportItem(item, destination: destination, preset: preset, allowOversizeAtFloor: allowOversizeAtFloor))
+        for (index, item) in items.enumerated() {
+            if isCancelled?() == true {
+                for remaining in items[index...] {
+                    results.append(ExportItemResult(assetID: remaining.asset.id, filename: remaining.asset.filename, status: "cancelled", message: "Export cancelled by user."))
+                }
+                break
+            }
+            let filenameOverride: String? = filenameTemplate.flatMap { template in
+                let name = expandFilenameTemplate(template, context: filenameContext(for: item, sequence: index + 1))
+                return name.isEmpty ? nil : ensuringJPEGSuffix(name)
+            }
+            results.append(exportItem(item, destination: destination, preset: preset, allowOversizeAtFloor: allowOversizeAtFloor, filenameOverride: filenameOverride))
+            progress?(results.count, items.count)
         }
         return ExportReport(results: results)
     }
@@ -164,7 +221,8 @@ public enum ExportService {
         _ item: ExportJobItem,
         destination: URL,
         preset: ExportPreset,
-        allowOversizeAtFloor: Bool
+        allowOversizeAtFloor: Bool,
+        filenameOverride: String? = nil
     ) -> ExportItemResult {
         guard item.available, FileManager.default.fileExists(atPath: item.sourceURL.path) else {
             return ExportItemResult(
@@ -242,7 +300,7 @@ public enum ExportService {
             )
         }
 
-        let outputURL = uniqueDestination(in: destination, filename: item.asset.filename)
+        let outputURL = uniqueDestination(in: destination, filename: filenameOverride ?? item.asset.filename)
         do {
             try outcome.data.write(to: outputURL, options: [.atomic])
         } catch {
@@ -273,6 +331,88 @@ public enum ExportService {
                 ? "Exported and verified at \(writtenData.count) bytes."
                 : "Exported at the quality floor but still oversize (\(writtenData.count) bytes); exported only because oversize export was allowed."
         )
+    }
+
+    // MARK: - Filename templates
+
+    /// Expands {name}, {seq}, {date} and {ext} tokens. Unknown tokens
+    /// are left visible so a typo is obvious in the result; every other
+    /// unsafe character becomes a single dash.
+    public static func expandFilenameTemplate(_ template: String, context: ExportFilenameContext) -> String {
+        var result = template
+        result = result.replacingOccurrences(of: "{name}", with: sanitizedBaseName(context.originalFilename))
+        result = result.replacingOccurrences(of: "{seq}", with: String(format: "%04d", context.sequence))
+        result = result.replacingOccurrences(of: "{date}", with: templateDateString(context.captureDate))
+        result = result.replacingOccurrences(of: "{ext}", with: "jpg")
+        return sanitizeTemplateResult(result)
+    }
+
+    private static func filenameContext(for item: ExportJobItem, sequence: Int) -> ExportFilenameContext {
+        var date: Date?
+        if let capture = item.asset.captureTime {
+            let formatter = ISO8601DateFormatter()
+            date = formatter.date(from: capture)
+            if date == nil {
+                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                date = formatter.date(from: capture)
+            }
+        }
+        if date == nil, item.asset.mtimeNS > 0 {
+            date = Date(timeIntervalSince1970: Double(item.asset.mtimeNS) / 1_000_000_000)
+        }
+        return ExportFilenameContext(originalFilename: item.asset.filename, sequence: sequence, captureDate: date, assetID: item.asset.id)
+    }
+
+    private static func sanitizedBaseName(_ filename: String) -> String {
+        let base = (filename as NSString).deletingPathExtension
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-"))
+        var out = ""
+        var lastWasDash = false
+        for character in base {
+            if character.unicodeScalars.count == 1, let scalar = character.unicodeScalars.first, allowed.contains(scalar) {
+                out.append(character)
+                lastWasDash = character == "-"
+            } else if !out.isEmpty, !lastWasDash {
+                out.append("-")
+                lastWasDash = true
+            }
+        }
+        while out.hasSuffix("-") { out.removeLast() }
+        return out.isEmpty ? "photo" : out
+    }
+
+    private static func templateDateString(_ date: Date?) -> String {
+        guard let date else { return "" }
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    private static func sanitizeTemplateResult(_ value: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-{}"))
+        var out = ""
+        var lastWasSeparator = false
+        for character in value {
+            if character.unicodeScalars.count == 1, let scalar = character.unicodeScalars.first, allowed.contains(scalar) {
+                out.append(character)
+                lastWasSeparator = character == "-" || character == "."
+            } else if !out.isEmpty, !lastWasSeparator {
+                out.append("-")
+                lastWasSeparator = true
+            }
+        }
+        while out.hasPrefix("-") || out.hasPrefix(".") { out.removeFirst() }
+        while out.hasSuffix("-") || out.hasSuffix(".") { out.removeLast() }
+        return out
+    }
+
+    private static func ensuringJPEGSuffix(_ filename: String) -> String {
+        let lower = filename.lowercased()
+        if lower.hasSuffix(".jpg") || lower.hasSuffix(".jpeg") { return filename }
+        return filename + ".jpg"
     }
 
     public static func jpegData(image: CGImage, quality: Double) -> Data? {

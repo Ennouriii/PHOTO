@@ -341,6 +341,9 @@ public struct ExportPreset: Identifiable, Codable, Equatable, Sendable {
         ExportPreset(id: "agency-500kb", name: "Agency — max 500 KB", maxBytes: 500_000, maxDimension: 2560),
         ExportPreset(id: "web-1mb", name: "Web — max 1 MB", maxBytes: 1_000_000, maxDimension: 2560),
         ExportPreset(id: "archive-jpeg", name: "Archive JPEG — no size cap", maxBytes: nil, qualityFloor: 0.85, maxDimension: nil),
+        ExportPreset(id: "delivery-5mb", name: "Delivery — max 5 MB", maxBytes: 5 * 1024 * 1024, maxDimension: 3840),
+        ExportPreset(id: "delivery-10mb", name: "Delivery — max 10 MB", maxBytes: 10 * 1024 * 1024, maxDimension: 3840),
+        ExportPreset(id: "delivery-20mb", name: "Delivery — max 20 MB", maxBytes: 20 * 1024 * 1024, maxDimension: 3840),
     ]
 }
 

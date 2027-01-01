@@ -26,6 +26,14 @@ final class AppState: ObservableObject {
     @Published var cacheDirectoryPath: String = ""
     @Published var cacheLimitMB: Double = 2048
     @Published private(set) var cacheSizeBytes: Int64 = 0
+    @Published var selectionIDs: Set<String> = []
+    @Published private(set) var isExporting = false
+    @Published private(set) var exportCompleted = 0
+    @Published private(set) var exportTotal = 0
+    @Published var exportFilenameTemplate: String = "" {
+        didSet { UserDefaults.standard.set(exportFilenameTemplate, forKey: "exportFilenameTemplate") }
+    }
+    private let exportBox = ExportProgressBox()
 
     // Settings form fields.
     @Published var newBodyMake = ""
@@ -71,6 +79,7 @@ final class AppState: ObservableObject {
         let storedLimit = defaults.double(forKey: "previewCacheLimitMB")
         let resolvedCacheLimit = storedLimit > 0 ? storedLimit : 2048
         cacheLimitMB = resolvedCacheLimit
+        exportFilenameTemplate = defaults.string(forKey: "exportFilenameTemplate") ?? ""
         previewCache = Self.makePreviewCache(
             directory: URL(fileURLWithPath: resolvedCacheDirectory),
             limitMB: resolvedCacheLimit,
@@ -123,6 +132,7 @@ final class AppState: ObservableObject {
         do {
             volumes = try await store.volumes()
             assets = try await store.assets()
+            selectionIDs = selectionIDs.intersection(assets.map(\.id))
             exportPresets = try await store.exportPresets()
             cameraBodies = try await store.cameraBodies()
             resourcePacks = try await store.resourcePacks()
@@ -143,17 +153,66 @@ final class AppState: ObservableObject {
         let candidates = VolumeIdentity.mountedCandidates()
         do {
             let report = try await store.refreshVolumesFromMounted(candidates)
+            volumes = try await store.volumes()
+            let urls = Dictionary(uniqueKeysWithValues: assets.compactMap { asset in assetURL(asset).map { (asset.id, $0) } })
+            let backups = applicationSupport.appendingPathComponent("backups", isDirectory: true)
+            let flush = try? await store.flushPendingMetadataWrites(resolveURL: { urls[$0] }, backupDirectory: backups)
             await reload()
             if report.moved > 0 || report.renamed > 0 || report.offline > 0 {
                 statusMessage = "Volumes refreshed: \(report.recognized) recognised, \(report.moved) moved, \(report.renamed) renamed, \(report.offline) now offline."
+            }
+            if let flush, flush.written > 0 {
+                statusMessage += " Wrote \(flush.written) queued metadata change(s) to reconnected originals."
             }
         } catch {
             statusMessage = "Volume refresh failed: \(error.localizedDescription)"
         }
     }
 
+    var batchAssets: [AssetRecord] { assets.filter { selectionIDs.contains($0.id) } }
+
+    func toggleBatchSelection(_ asset: AssetRecord) {
+        if selectionIDs.contains(asset.id) {
+            selectionIDs.remove(asset.id)
+        } else {
+            selectionIDs.insert(asset.id)
+        }
+    }
+
+    func clearBatchSelection() { selectionIDs.removeAll() }
+
+    /// Applies a culling/metadata patch to the whole batch selection.
+    /// The catalog is updated immediately; writes to originals happen
+    /// now for online volumes and stay queued for offline ones.
+    func applyBatchMetadata(_ patch: PhotoMetadata) {
+        let targets = batchAssets
+        guard !targets.isEmpty else {
+            statusMessage = "Select photos into the batch first (right-click a thumbnail, Add to Batch)."
+            return
+        }
+        isBusy = true
+        Task {
+            do {
+                let queued = try await store.queueBatchMetadata(assetIDs: targets.map(\.id), patch: patch)
+                let urls = Dictionary(uniqueKeysWithValues: targets.compactMap { asset in assetURL(asset).map { (asset.id, $0) } })
+                let backups = applicationSupport.appendingPathComponent("backups", isDirectory: true)
+                let flush = try await store.flushPendingMetadataWrites(resolveURL: { urls[$0] }, backupDirectory: backups)
+                await reload()
+                var message = "Batch updated: \(queued) in catalog, \(flush.written) written to originals."
+                if flush.remaining > 0 {
+                    message += " \(flush.remaining) queued for offline volumes; written on reconnect."
+                }
+                statusMessage = message
+            } catch {
+                statusMessage = "Batch update failed: \(error.localizedDescription)"
+            }
+            isBusy = false
+        }
+    }
+
     func select(_ asset: AssetRecord) {
         selectedAssetID = asset.id
+        selectionIDs = [asset.id]
         refineImageData = nil
         Task {
             do {
@@ -345,28 +404,73 @@ final class AppState: ObservableObject {
 
     // MARK: - Export
 
+    func cancelExport() {
+        exportBox.cancel()
+        statusMessage = "Cancelling export after the current image…"
+    }
+
     func exportSelected(preset: ExportPreset, destination: URL) {
-        guard let asset = selectedAsset, let url = assetURL(asset) else {
-            statusMessage = "Select a photo with a known volume path to export."
+        let targets = batchAssets.isEmpty ? (selectedAsset.map { [$0] } ?? []) : batchAssets
+        guard !targets.isEmpty else {
+            statusMessage = "Select a photo to export."
             return
         }
-        let item = ExportJobItem(
-            asset: asset,
-            sourceURL: url,
-            available: isAvailable(asset),
-            metadata: metadataDraft,
-            adjustments: adjustmentsDraft,
-            existingXMPPacket: nil
-        )
         isBusy = true
-        Task {
-            let report = await Task.detached {
-                ExportService.export(items: [item], destination: destination, preset: preset)
-            }.value
+        isExporting = true
+        exportTotal = targets.count
+        exportCompleted = 0
+        exportBox.reset()
+        let templateRaw = exportFilenameTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let template = templateRaw.isEmpty ? nil : templateRaw
+        Task { @MainActor in
+            var items: [ExportJobItem] = []
+            for asset in targets {
+                let metadata: PhotoMetadata
+                if asset.id == selectedAssetID {
+                    metadata = metadataDraft
+                } else if let stored = try? await store.metadata(assetID: asset.id) {
+                    var merged = stored
+                    merged.rating = asset.rating
+                    merged.flag = asset.flag
+                    merged.colourLabel = asset.colourLabel
+                    merged.externalLabelRaw = asset.externalLabelRaw
+                    metadata = merged
+                } else {
+                    metadata = PhotoMetadata(rating: asset.rating, flag: asset.flag, colourLabel: asset.colourLabel, externalLabelRaw: asset.externalLabelRaw)
+                }
+                items.append(ExportJobItem(
+                    asset: asset,
+                    sourceURL: assetURL(asset) ?? URL(fileURLWithPath: "/nonexistent"),
+                    available: isAvailable(asset),
+                    metadata: metadata,
+                    adjustments: asset.id == selectedAssetID ? adjustmentsDraft : Adjustments(),
+                    existingXMPPacket: nil
+                ))
+            }
+            let box = exportBox
+            let work = Task.detached {
+                let report = ExportService.export(
+                    items: items,
+                    destination: destination,
+                    preset: preset,
+                    filenameTemplate: template,
+                    progress: { done, _ in box.update(completed: done) },
+                    isCancelled: { box.isCancelled }
+                )
+                box.finish()
+                return report
+            }
+            async let reportAsync = work.value
+            while !box.isFinished {
+                exportCompleted = box.completed
+                try? await Task.sleep(for: .milliseconds(120))
+            }
+            let report = await reportAsync
             exportReport = report
-            statusMessage = report.results.first.map {
-                "\($0.filename): \($0.status) — \($0.message)"
-            } ?? "Export finished."
+            let cancelledCount = report.results.filter { $0.status == "cancelled" }.count
+            exportCompleted = items.count
+            statusMessage = "Export finished: \(report.exportedCount) exported, \(report.failedCount) failed, \(report.blockedCount) blocked, \(cancelledCount) cancelled."
+            isExporting = false
             isBusy = false
         }
     }

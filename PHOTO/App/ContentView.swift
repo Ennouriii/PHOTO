@@ -119,6 +119,15 @@ private struct BrowseSectionView: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 280)
                 } else {
+                    if !state.selectionIDs.isEmpty {
+                        HStack(spacing: 10) {
+                            Text("\(state.selectionIDs.count) in batch").font(.caption.bold())
+                            Button("Clear Batch") { state.clearBatchSelection() }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                    }
                     LazyVGrid(
                         columns: [GridItem(.adaptive(minimum: cullMode ? 190 : 150), spacing: 12)],
                         spacing: 14
@@ -127,10 +136,16 @@ private struct BrowseSectionView: View {
                             AssetCell(
                                 asset: asset,
                                 isSelected: state.selectedAssetID == asset.id,
+                                isInBatch: state.selectionIDs.contains(asset.id),
                                 image: state.thumbnail(for: asset),
                                 available: state.isAvailable(asset)
                             )
                             .onTapGesture { state.select(asset) }
+                            .contextMenu {
+                                Button(state.selectionIDs.contains(asset.id) ? "Remove from Batch" : "Add to Batch") {
+                                    state.toggleBatchSelection(asset)
+                                }
+                            }
                         }
                     }
                     .padding(12)
@@ -147,6 +162,7 @@ private struct BrowseSectionView: View {
 private struct AssetCell: View {
     let asset: AssetRecord
     let isSelected: Bool
+    let isInBatch: Bool
     let image: NSImage?
     let available: Bool
 
@@ -175,6 +191,17 @@ private struct AssetCell: View {
                             .foregroundStyle(.white)
                             .padding(6)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                if isInBatch {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.white, Color.green)
+                                .padding(6)
+                        }
+                        Spacer()
                     }
                 }
             }
@@ -300,6 +327,22 @@ private struct MetadataFieldsView: View {
                     Text(label.defaultDisplayName).tag(Optional(label))
                 }
             }
+
+            Divider()
+            Text("Batch (\(state.selectionIDs.count) selected)").font(.headline)
+            Text("Applies to every photo in the batch. Offline volumes are queued in the catalog and written on reconnect — nothing is lost.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Button("★5 All") { state.applyBatchMetadata(PhotoMetadata(rating: 5)) }
+                Button("Pick All") { state.applyBatchMetadata(PhotoMetadata(flag: .pick)) }
+                Button("Reject All") { state.applyBatchMetadata(PhotoMetadata(flag: .reject)) }
+                Button("Unrate All") { state.applyBatchMetadata(PhotoMetadata(rating: 0)) }
+            }
+            Button("Apply Draft Rating/Flag/Label to Batch") {
+                state.applyBatchMetadata(PhotoMetadata(keywords: draft.keywords, rating: draft.rating, flag: draft.flag, colourLabel: draft.colourLabel))
+            }
+            .disabled(state.selectionIDs.isEmpty)
 
             if draft.colourLabel == nil, let raw = draft.externalLabelRaw {
                 captionField("External label (preserved verbatim)", keyPath: \.externalLabelRaw)
@@ -588,17 +631,35 @@ private struct ExportSectionView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Button("Choose Folder…") {
-                        destinationURL = state.pickFolder(prompt: "Export Here", createDirectories: true)
+                        if let picked = state.pickFolder(prompt: "Export Here", createDirectories: true) {
+                            destinationURL = picked
+                            UserDefaults.standard.set(picked.path, forKey: "exportDestinationPath")
+                        }
                     }
                 }
 
-                Button("Export Selected Photo") {
+                TextField("Filename template (optional)", text: $state.exportFilenameTemplate)
+                    .frame(maxWidth: 420)
+                Text("Tokens: {name} original name, {seq} 0001…, {date} YYYY-MM-DD, {ext} jpg. Blank keeps original filenames.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if state.isExporting {
+                    HStack(spacing: 10) {
+                        ProgressView(value: Double(state.exportCompleted), total: Double(max(state.exportTotal, 1)))
+                            .frame(maxWidth: 300)
+                        Text("\(state.exportCompleted) of \(state.exportTotal)")
+                        Button("Cancel Export", role: .destructive) { state.cancelExport() }
+                    }
+                }
+
+                Button(state.batchAssets.isEmpty ? "Export Selected Photo" : "Export \(state.batchAssets.count) Photos") {
                     if let preset = selectedPreset, let destination = destinationURL {
                         state.exportSelected(preset: preset, destination: destination)
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(state.selectedAsset == nil || selectedPreset == nil || destinationURL == nil)
+                .disabled((state.selectedAsset == nil && state.batchAssets.isEmpty) || selectedPreset == nil || destinationURL == nil || state.isExporting)
 
                 if let report = state.exportReport {
                     Divider()
@@ -619,7 +680,12 @@ private struct ExportSectionView: View {
             }
             .padding(16)
             .frame(maxWidth: 680, alignment: .leading)
-            .onAppear { if selectedPresetID == nil { selectedPresetID = state.exportPresets.first?.id } }
+            .onAppear {
+                if selectedPresetID == nil { selectedPresetID = state.exportPresets.first?.id }
+                if destinationURL == nil, let saved = UserDefaults.standard.string(forKey: "exportDestinationPath") {
+                    destinationURL = URL(fileURLWithPath: saved)
+                }
+            }
         }
     }
 

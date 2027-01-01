@@ -214,9 +214,18 @@ final class PHOTOTests: XCTestCase {
 
     func testCatalogCacheFileRecordsRemoveAndClear() async throws {
         let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog-cache.sqlite3"))
-        try await store.recordCacheFile(assetID: "a1", kind: "thumb512", relativePath: "k1.jpg", byteSize: 100, width: 10, height: 8, sourceFingerprint: "fp1")
+        // cache_files.asset_id has a foreign key — register a real parent.
+        let volumeID = try await store.registerVolume(VolumeCandidate(volumeUUID: "cache-vol", name: "CacheVol", rootPath: tempRoot.path))
+        let folderID = try await store.folderID(volumeID: volumeID, relativePath: "cache-folder")
+        let assetID = "asset-cache-test"
+        _ = try await store.upsertAsset(AssetRecord(
+            id: assetID, volumeID: volumeID, folderID: folderID,
+            relativePath: "cache-folder/MOCK.jpg", filename: "MOCK.jpg", fileExtension: "jpg",
+            kind: .jpeg, fileSize: 1, mtimeNS: 1, fingerprintSHA256: "abc123"
+        ))
+        try await store.recordCacheFile(assetID: assetID, kind: "thumb512", relativePath: "k1.jpg", byteSize: 100, width: 10, height: 8, sourceFingerprint: "fp1")
         try await store.removeCacheFile(relativePath: "k1.jpg")
-        try await store.recordCacheFile(assetID: "a1", kind: "thumb512", relativePath: "k2.jpg", byteSize: 120, width: 12, height: 9, sourceFingerprint: "fp2")
+        try await store.recordCacheFile(assetID: assetID, kind: "thumb512", relativePath: "k2.jpg", byteSize: 120, width: 12, height: 9, sourceFingerprint: "fp2")
         let cleared = try await store.clearCacheFiles()
         XCTAssertEqual(cleared, 1)
     }
@@ -373,6 +382,109 @@ final class PHOTOTests: XCTestCase {
         let meta = BrowsePipeline.readImageMetadata(url: output)
         XCTAssertEqual(meta.gpsLatitude ?? 0, 36.8065, accuracy: 0.001)
         XCTAssertEqual(meta.gpsLongitude ?? 0, 10.1815, accuracy: 0.001)
+    }
+
+    // MARK: - Batch cull & offline queue (v1.1 §5)
+
+    func testBatchMetadataWritesQueueOfflineAndFlushOnReconnect() async throws {
+        let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog-batch.sqlite3"))
+        let volumeID = try await store.registerVolume(VolumeCandidate(volumeUUID: "batch-vol", name: "BatchVol", rootPath: tempRoot.path))
+        let folderID = try await store.folderID(volumeID: volumeID, relativePath: "batch")
+        let folderURL = tempRoot.appendingPathComponent("batch", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        let online = folderURL.appendingPathComponent("ONLINE.jpg")
+        let offline = folderURL.appendingPathComponent("OFFLINE.jpg")
+        try writeJPEG(url: online, width: 32, height: 24)
+        try writeJPEG(url: offline, width: 32, height: 24)
+        let onlineID = "online-asset"
+        _ = try await store.upsertAsset(AssetRecord(
+            id: onlineID, volumeID: volumeID, folderID: folderID,
+            relativePath: "batch/ONLINE.jpg", filename: "ONLINE.jpg", fileExtension: "jpg",
+            kind: .jpeg, fileSize: 100, mtimeNS: 1, fingerprintSHA256: "h-on"
+        ))
+        let offlineID = "offline-asset"
+        _ = try await store.upsertAsset(AssetRecord(
+            id: offlineID, volumeID: volumeID, folderID: folderID,
+            relativePath: "batch/OFFLINE.jpg", filename: "OFFLINE.jpg", fileExtension: "jpg",
+            kind: .jpeg, fileSize: 100, mtimeNS: 1, fingerprintSHA256: "h-off"
+        ))
+
+        // Volume offline: apply to catalog and queue the file writes.
+        let patch = PhotoMetadata(keywords: ["batch"], rating: 5, flag: .pick, colourLabel: .red)
+        let queued = try await store.queueBatchMetadata(assetIDs: [onlineID, offlineID], patch: patch)
+        XCTAssertEqual(queued, 2)
+        let queuedAsset = try await store.asset(id: onlineID)
+        XCTAssertEqual(queuedAsset?.rating, 5)
+
+        // Reconnect one volume: its write flushes, the other stays queued.
+        let flushed = try await store.flushPendingMetadataWrites(
+            resolveURL: { id in id == onlineID ? online : nil },
+            backupDirectory: tempRoot.appendingPathComponent("backups-batch")
+        )
+        XCTAssertEqual(flushed.written, 1)
+        XCTAssertEqual(flushed.remaining, 1)
+        let remaining = try await store.pendingMetadataWrites()
+        XCTAssertEqual(remaining.map { $0.assetID }, [offlineID])
+        XCTAssertEqual(MetadataService.loadMetadata(for: online).rating, 5)
+
+        // The second volume reconnects — queue drains completely.
+        let drained = try await store.flushPendingMetadataWrites(
+            resolveURL: { id in id == offlineID ? offline : nil },
+            backupDirectory: tempRoot.appendingPathComponent("backups-batch")
+        )
+        XCTAssertEqual(drained.written, 1)
+        XCTAssertEqual(drained.remaining, 0)
+        XCTAssertTrue(try await store.pendingMetadataWrites().isEmpty)
+    }
+
+    // MARK: - Export presets/templates/cancellation (v1.1 §6)
+
+    func testExportSeedPresetsIncludeDeliveryCaps() throws {
+        let ids = ExportPreset.seedPresets.map { $0.id }
+        XCTAssertTrue(ids.contains("delivery-5mb"))
+        XCTAssertTrue(ids.contains("delivery-10mb"))
+        XCTAssertTrue(ids.contains("delivery-20mb"))
+        XCTAssertEqual(ExportPreset.seedPresets.first { $0.id == "delivery-5mb" }?.maxBytes, 5 * 1024 * 1024)
+        XCTAssertEqual(ExportPreset.seedPresets.first { $0.id == "delivery-10mb" }?.maxBytes, 10 * 1024 * 1024)
+        XCTAssertEqual(ExportPreset.seedPresets.first { $0.id == "delivery-20mb" }?.maxBytes, 20 * 1024 * 1024)
+    }
+
+    func testFilenameTemplateExpansionIsSanitized() throws {
+        let ctx = ExportFilenameContext(
+            originalFilename: "DSC 0001_final.RAF", sequence: 7,
+            captureDate: Date(timeIntervalSince1970: 1_767_322_800),
+            assetID: "ignored"
+        )
+        XCTAssertEqual(ExportService.expandFilenameTemplate("{name}-{seq}", context: ctx), "DSC-0001_final-0007")
+        XCTAssertEqual(ExportService.expandFilenameTemplate("{date}", context: ctx), "2026-01-02")
+        XCTAssertEqual(ExportService.expandFilenameTemplate("photo-{unknown}", context: ctx), "photo-{unknown}")
+    }
+
+    func testExportCancellationStopsBatch() throws {
+        let source = tempRoot.appendingPathComponent("cancel-source.jpg")
+        try writeJPEG(url: source, width: 48, height: 32)
+        let items = (0..<3).map { index in
+            ExportJobItem(
+                asset: AssetRecord(id: "cancel-\(index)", volumeID: "v", folderID: "f",
+                                   relativePath: "cancel-source.jpg", filename: "cancel-source.jpg",
+                                   fileExtension: "jpg", kind: .jpeg, fileSize: 1000, mtimeNS: 1),
+                sourceURL: source, available: true,
+                metadata: PhotoMetadata(), adjustments: Adjustments(), existingXMPPacket: nil
+            )
+        }
+        let preset = ExportPreset(id: "test-cancel", name: "Test Cancel", maxBytes: 250_000, maxDimension: 48)
+        final class CancelSignal: @unchecked Sendable { var value = false }
+        let signal = CancelSignal()
+        let report = ExportService.export(
+            items: items,
+            destination: tempRoot.appendingPathComponent("delivery-cancel", isDirectory: true),
+            preset: preset,
+            progress: { _, _ in signal.value = true },
+            isCancelled: { signal.value }
+        )
+        XCTAssertEqual(report.exportedCount, 1)
+        XCTAssertEqual(report.results.count, 3)
+        XCTAssertTrue(report.results.dropFirst().allSatisfy { $0.status == "cancelled" })
     }
 
     // MARK: - Metadata

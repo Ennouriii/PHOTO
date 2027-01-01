@@ -854,6 +854,89 @@ public actor CatalogStore {
         try stepDone(stmt)
     }
 
+    public struct MetadataFlushReport: Sendable, Equatable {
+        public var written = 0
+        public var failed = 0
+        public var remaining = 0
+        public init() {}
+    }
+
+    /// Non-empty patch fields win; empty/nil fields keep current values
+    /// (mirrors the semantics used when writing metadata to files).
+    private static func overlayMetadata(_ source: PhotoMetadata, onto target: inout PhotoMetadata) {
+        if let value = source.caption, !value.isEmpty { target.caption = value }
+        if let value = source.headline, !value.isEmpty { target.headline = value }
+        if let value = source.creator, !value.isEmpty { target.creator = value }
+        if let value = source.copyright, !value.isEmpty { target.copyright = value }
+        if !source.keywords.isEmpty { target.keywords = source.keywords }
+        if !source.hierarchicalKeywords.isEmpty { target.hierarchicalKeywords = source.hierarchicalKeywords }
+        if let rating = source.rating { target.rating = rating }
+        if let flag = source.flag { target.flag = flag }
+        if let label = source.colourLabel {
+            target.colourLabel = label
+            target.externalLabelRaw = nil
+        } else if let raw = source.externalLabelRaw, !raw.isEmpty {
+            target.colourLabel = nil
+            target.externalLabelRaw = raw
+        }
+        if let latitude = source.gpsLatitude { target.gpsLatitude = latitude }
+        if let longitude = source.gpsLongitude { target.gpsLongitude = longitude }
+    }
+
+    /// Batch culling: applies `patch` to every asset immediately in the
+    /// catalog (so the UI is correct while a volume is offline) and
+    /// queues a file write for each. Use flushPendingMetadataWrites
+    /// when volumes reconnect.
+    @discardableResult
+    public func queueBatchMetadata(assetIDs: [String], patch: PhotoMetadata) throws -> Int {
+        var queued = 0
+        for assetID in assetIDs {
+            guard let asset = try asset(id: assetID) else { continue }
+            var merged = (try metadata(assetID: assetID)) ?? PhotoMetadata()
+            if merged.rating == nil { merged.rating = asset.rating }
+            if merged.flag == nil { merged.flag = asset.flag }
+            if merged.colourLabel == nil {
+                merged.colourLabel = asset.colourLabel
+                merged.externalLabelRaw = asset.externalLabelRaw
+            }
+            Self.overlayMetadata(patch, onto: &merged)
+            try replaceMetadata(assetID: assetID, metadata: merged, sourceHash: nil)
+            try updateAssetUserFields(id: assetID, rating: merged.rating, flag: merged.flag, colourLabel: merged.colourLabel, externalLabelRaw: merged.externalLabelRaw)
+            try queueMetadata(assetID: assetID, metadata: merged)
+            queued += 1
+        }
+        return queued
+    }
+
+    /// Writes queued metadata changes into original files where the
+    /// volume is reachable (`resolveURL` returns nil for offline assets,
+    /// which stay queued). Successful writes leave the queue; write
+    /// failures stay queued and are counted in `failed`.
+    @discardableResult
+    public func flushPendingMetadataWrites(
+        resolveURL: @Sendable (String) -> URL?,
+        backupDirectory: URL
+    ) throws -> MetadataFlushReport {
+        var report = MetadataFlushReport()
+        for (assetID, metadata) in try pendingMetadataWrites() {
+            guard let url = resolveURL(assetID), FileManager.default.fileExists(atPath: url.path) else { continue }
+            do {
+                let ext = url.pathExtension.lowercased()
+                if ext == "jpg" || ext == "jpeg" {
+                    _ = try MetadataService.embed(metadata: metadata, intoJPEGAt: url, backupDirectory: backupDirectory)
+                } else {
+                    _ = try MetadataService.writeSidecar(metadata: metadata, for: url, backupDirectory: backupDirectory)
+                }
+                try deletePendingMetadata(assetID: assetID)
+                report.written += 1
+            } catch {
+                report.failed += 1
+            }
+        }
+        report.remaining = try pendingMetadataWrites().count
+        return report
+    }
+
     public func recordSidecar(assetID: String, relativePath: String, sha256: String?, backupRef: String?) throws {
         let now = ISO8601Clock.nowString()
         let stmt = try prepare("""
@@ -1142,8 +1225,8 @@ public actor CatalogStore {
     }
 
     private nonisolated func seedExportPresetsIfNeeded() throws {
-        let count = try queryInt("SELECT COUNT(*) FROM export_presets")
-        guard count == 0 else { return }
+        // INSERT OR IGNORE below is idempotent, so existing catalogs gain
+        // new seed presets (e.g. the v1.1 delivery size caps) on upgrade.
         for preset in ExportPreset.seedPresets {
             let stmt = try prepare("""
             INSERT OR IGNORE INTO export_presets(id, name, format, max_bytes, quality_floor, max_dimension, strip_unshared)
