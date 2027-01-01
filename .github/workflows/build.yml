@@ -110,6 +110,14 @@ jobs:
             echo "- Rust tests: PHOTO-M1-logs artifact (rust-tests.txt)"
             echo "- Xcode build/tests: PHOTO-M1-logs artifact (compile.txt, unit-tests.txt)"
             echo "- Launch screenshot: PHOTO-M1-screenshot artifact"
+            if [[ -f "$OUT/compile.txt" ]]; then
+              echo ""
+              echo "### Compile diagnostics"
+              echo ""
+              echo '```text'
+              grep -nE "error:|warning:|BUILD FAILED|BUILD SUCCEEDED" "$OUT/compile.txt" | tail -200 || true
+              echo '```'
+            fi
             if [[ -f "$OUT/unit-tests.txt" ]]; then
               echo ""
               echo "### Unit-test diagnostics"
