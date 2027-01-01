@@ -97,6 +97,6 @@ dependencies. Extended-XMP rewriting stays refused.
   `docs/15-libraw-evaluation.md` (decision: keep Apple engine);
   hardened runtime enabled; `scripts/fetch-fixtures.sh` downloads
   licensed fixtures outside the repo with SHA-256 verification.
-- **V11-M7** release 1.1.0 — in progress: version bump this commit;
-  benchmark figures land in `docs/14-v11-benchmarks.md`; status in
-  `docs/17-v11-status.md`; then PR #2 → tag `v1.1.0`.
+- **V11-M7** release 1.1.0 — done: version 1.1.0, benchmark figures in
+  `docs/14-v11-benchmarks.md`, status in `docs/17-v11-status.md`,
+  PR #2 merged to `main`, tag `v1.1.0`.

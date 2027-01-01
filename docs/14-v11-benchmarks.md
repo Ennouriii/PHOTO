@@ -26,20 +26,33 @@ Tighten them once a local Apple Silicon baseline exists.
 
 ## Results
 
-### CI run on `3ae4d5b` (branch `arena/4ff9c173-photo`, 2027-01-01)
+### CI run 53144171630 on `c4a567e` (2027-01-01, macos-15 arm64)
 
-Full suite: **33 tests, 0 failures**. Benchmark test durations appear
-in the CI diagnostics check-run summary (“Benchmarks” block, published
-by run 53142951734-series; exact per-operation seconds are recorded in
-the run summary of the v1.1.0 release CI and reproduced here on the
-next docs pass). The benchmark test itself is budgeted to fail CI if
-any operation exceeds its budget above.
+Full suite: **33 tests, 0 failures**. Benchmark block as published in
+that run's diagnostics check-run:
 
-> Note: numbers are from a shared `macos-15` arm64 runner with
-> synthetic 320×240 JPEGs — they prove the pipeline shape (no
-> accidental full decodes, no quadratic scans) rather than absolute
-> performance on the owner's real drives. Re-run locally against a
-> real SSD folder before drawing speed conclusions for production use.
+| Operation | Measured | Budget |
+|---|---|---|
+| Ingest scan + SHA-256 (240 files, in place) | **1.18 s** (203 files/s) | < 60 s |
+| Thumbnail burst 320 px via PreviewCache (240) | **4.06 s** | < 60 s |
+| Catalog close + reopen + list 240 | **< 0.01 s** | < 30 s |
+| Export 24 verified JPEGs (≤ 1 MB cap) | **0.43 s** | < 60 s |
+
+Reading the numbers honestly:
+
+- The synthetic JPEGs are written by ImageIO's encoder and carry **no
+  embedded EXIF thumbnail**, so the thumbnail burst exercised the
+  worst case (bounded decode + cache encode, ≈ 17 ms/file). Real
+  camera files take the embedded-preview path and are faster. The
+  zero-full-decode guarantee for RAW is unchanged and asserted by
+  `testBrowseThumbnailNeverFullDecodes`.
+- Budgets sit well above measured values on purpose: they are
+  regression tripwires on shared runners (catching accidental
+  full-decode browsing or quadratic scans), to be tightened against a
+  local Apple Silicon baseline.
+- These are pipeline-shape numbers from a shared CI runner, not a
+  promise of speed on the owner's drives. Re-run locally against a
+  real SSD folder before drawing production conclusions.
 
 ## How to run locally
 
