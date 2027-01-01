@@ -819,6 +819,7 @@ public actor CatalogStore {
             gpsLatitude: columnDouble(stmt, 4),
             gpsLongitude: columnDouble(stmt, 5)
         )
+        let extendedJSON = columnText(stmt, 6)
         sqlite3_finalize(stmt)
 
         let kwStmt = try prepare("SELECT keyword, hierarchical FROM asset_keywords WHERE asset_id=? ORDER BY rowid")
