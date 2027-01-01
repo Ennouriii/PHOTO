@@ -98,15 +98,14 @@ final class PHOTOTests: XCTestCase {
         try Data("not an image".utf8).write(to: folder.appendingPathComponent("notes.txt"))
 
         let probeURL = folder.appendingPathComponent("DSC0002.jpg")
-        let probeData = try Data(contentsOf: probeURL)
-        let probeHex = probeData.prefix(48).map { String(format: "%02X", $0) }.joined(separator: " ")
-        let probeHasMake = probeData.range(of: Data("FUJIFILM".utf8)) != nil
         var probeProps: NSDictionary?
         if let probeSource = CGImageSourceCreateWithURL(probeURL as CFURL, nil),
            let copiedProps = CGImageSourceCopyPropertiesAtIndex(probeSource, 0, nil) {
             probeProps = copiedProps as NSDictionary
         }
-        XCTAssertTrue(probeHasMake && probeProps?["TIFF"] != nil, "PROBE hasMake=\(probeHasMake) hex=\(probeHex) props=\(String(describing: probeProps))")
+        let probeKeys = (probeProps?.allKeys as? [String])?.sorted() ?? []
+        let direct = BrowsePipeline.readImageMetadata(url: probeURL)
+        XCTAssertEqual(direct.model, "X-H2S", "PROBE keys=\(probeKeys) tiff=\(String(describing: probeProps?[\"TIFF\"])) exif=\(String(describing: probeProps?[\"Exif\"])) make=\(String(describing: direct.make)) model=\(String(describing: direct.model)) capture=\(String(describing: direct.captureTime))")
 
         let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog.sqlite3"))
         try await store.addCameraBody(CameraBodyRecord(make: "FUJIFILM", model: "X-H2S", nickname: "Body 1"))
@@ -423,69 +422,124 @@ final class PHOTOTests: XCTestCase {
             // ImageIO's JPEG encoder drops TIFF/EXIF dictionaries passed via
             // CGImageDestination on this SDK, so fixtures splice a minimal
             // EXIF APP1 segment in by hand (same technique as production XMP).
-            let segment = makeEXIFAPP1Segment(make: make, model: model, date: date)
+            let segment = makeEXIFAPP1Segment(make: make, model: model, date: date, width: width, height: height)
             jpeg = splicedEXIF(segment: segment, into: jpeg)
         }
         try jpeg.write(to: url)
     }
 
-    /// Minimal little-endian EXIF APP1: IFD0 with Make/Model/Orientation/
-    /// DateTime + EXIF IFD pointer, EXIF IFD with DateTimeOriginal.
-    private func makeEXIFAPP1Segment(make: String?, model: String?, date: String?) -> Data {
-        func asciiBytes(_ string: String) -> [UInt8] { Array(string.utf8) + [0] }
-        let makeBytes = make.map(asciiBytes)
-        let modelBytes = model.map(asciiBytes)
-        let dateBytes = date.map(asciiBytes)
-
-        var ifd0Count = 1 // Orientation always present
-        if makeBytes != nil { ifd0Count += 1 }
-        if modelBytes != nil { ifd0Count += 1 }
-        if dateBytes != nil { ifd0Count += 2 } // DateTime + ExifIFD pointer
-        let exifCount = dateBytes != nil ? 1 : 0
+    /// Camera-like little-endian EXIF APP1 (IFD0 + EXIF IFD), rich enough
+    /// that ImageIO surfaces TIFF/EXIF dictionaries for it.
+    private func makeEXIFAPP1Segment(make: String?, model: String?, date: String?, width: Int, height: Int) -> Data {
+        struct PlannedEntry {
+            var tag: UInt16
+            var type: UInt16 // ASCII=2, SHORT=3, LONG=4, RATIONAL=5, UNDEFINED=7, SRATIONAL=10
+            var payload: [UInt8]
+        }
+        func asciiPayload(_ string: String) -> [UInt8] { Array(string.utf8) + [0] }
+        func shortPayload(_ value: UInt16) -> [UInt8] { [UInt8(value & 0xFF), UInt8((value >> 8) & 0xFF)] }
+        func longPayload(_ value: UInt32) -> [UInt8] { (0..<4).map { UInt8((value >> (8 * $0)) & 0xFF) } }
+        func rationalPayload(_ numerator: UInt32, _ denominator: UInt32) -> [UInt8] {
+            longPayload(numerator) + longPayload(denominator)
+        }
+        func signedRationalPayload(_ numerator: Int32, _ denominator: Int32) -> [UInt8] {
+            longPayload(UInt32(bitPattern: numerator)) + longPayload(UInt32(bitPattern: denominator))
+        }
 
         let ifd0Offset = 8
-        let exifOffset = ifd0Offset + 2 + ifd0Count * 12 + 4
-        var cursor = exifOffset + 2 + exifCount * 12 + 4
-        func alloc(_ bytes: [UInt8]) -> UInt32 {
-            let offset = UInt32(cursor)
-            cursor += bytes.count
-            if cursor % 2 != 0 { cursor += 1 }
-            return offset
+        var ifd0: [PlannedEntry] = []
+        if let make { ifd0.append(PlannedEntry(tag: 271, type: 2, payload: asciiPayload(make))) }
+        if let model { ifd0.append(PlannedEntry(tag: 272, type: 2, payload: asciiPayload(model))) }
+        ifd0.append(PlannedEntry(tag: 274, type: 3, payload: shortPayload(1)))
+        ifd0.append(PlannedEntry(tag: 282, type: 5, payload: rationalPayload(300, 1)))
+        ifd0.append(PlannedEntry(tag: 283, type: 5, payload: rationalPayload(300, 1)))
+        ifd0.append(PlannedEntry(tag: 296, type: 3, payload: shortPayload(2)))
+        ifd0.append(PlannedEntry(tag: 305, type: 2, payload: asciiPayload("PHOTO-Test")))
+        if let date { ifd0.append(PlannedEntry(tag: 306, type: 2, payload: asciiPayload(date))) }
+        ifd0.append(PlannedEntry(tag: 34665, type: 4, payload: [])) // ExifIFD pointer, filled below
+        ifd0.sort { $0.tag < $1.tag }
+
+        var exif: [PlannedEntry] = [
+            PlannedEntry(tag: 33434, type: 5, payload: rationalPayload(1, 125)),
+            PlannedEntry(tag: 33437, type: 5, payload: rationalPayload(28, 10)),
+            PlannedEntry(tag: 34850, type: 3, payload: shortPayload(2)),
+            PlannedEntry(tag: 34855, type: 3, payload: shortPayload(100)),
+            PlannedEntry(tag: 36864, type: 7, payload: Array("0232".utf8)),
+        ]
+        if let date {
+            exif.append(PlannedEntry(tag: 36867, type: 2, payload: asciiPayload(date)))
+            exif.append(PlannedEntry(tag: 36868, type: 2, payload: asciiPayload(date)))
         }
-        let makeOffset = makeBytes.map(alloc)
-        let modelOffset = modelBytes.map(alloc)
-        let dateOffset = dateBytes.map(alloc)
+        exif.append(contentsOf: [
+            PlannedEntry(tag: 37377, type: 10, payload: signedRationalPayload(7, 1)),
+            PlannedEntry(tag: 37378, type: 5, payload: rationalPayload(3, 1)),
+            PlannedEntry(tag: 37379, type: 10, payload: signedRationalPayload(0, 1)),
+            PlannedEntry(tag: 37383, type: 3, payload: shortPayload(5)),
+            PlannedEntry(tag: 37385, type: 3, payload: shortPayload(16)),
+            PlannedEntry(tag: 37386, type: 5, payload: rationalPayload(50, 1)),
+            PlannedEntry(tag: 40960, type: 3, payload: shortPayload(1)),
+            PlannedEntry(tag: 40962, type: 4, payload: longPayload(UInt32(width))),
+            PlannedEntry(tag: 40963, type: 4, payload: longPayload(UInt32(height))),
+        ])
+        exif.sort { $0.tag < $1.tag }
+
+        let exifOffset = ifd0Offset + 2 + ifd0.count * 12 + 4
+        if let pointerIndex = ifd0.firstIndex(where: { $0.tag == 34665 }) {
+            ifd0[pointerIndex].payload = longPayload(UInt32(exifOffset))
+        }
+
+        let unitSize: [UInt16: Int] = [2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 10: 8]
+        func valueCount(_ entry: PlannedEntry) -> UInt32 {
+            UInt32(entry.payload.count) / UInt32(unitSize[entry.type] ?? 1)
+        }
+
+        var cursor = exifOffset + 2 + exif.count * 12 + 4
+        var ifd0Offsets: [UInt16: UInt32] = [:]
+        var exifOffsets: [UInt16: UInt32] = [:]
+        for entry in ifd0 where entry.payload.count > 4 {
+            ifd0Offsets[entry.tag] = UInt32(cursor)
+            cursor += entry.payload.count
+            if cursor % 2 != 0 { cursor += 1 }
+        }
+        for entry in exif where entry.payload.count > 4 {
+            exifOffsets[entry.tag] = UInt32(cursor)
+            cursor += entry.payload.count
+            if cursor % 2 != 0 { cursor += 1 }
+        }
 
         var tiff: [UInt8] = []
         func u16(_ value: UInt16) { tiff.append(UInt8(value & 0xFF)); tiff.append(UInt8((value >> 8) & 0xFF)) }
         func u32(_ value: UInt32) { for shift in stride(from: 0, to: 32, by: 8) { tiff.append(UInt8((value >> shift) & 0xFF)) } }
-        func entry(_ tag: UInt16, _ type: UInt16, _ count: UInt32, _ value: UInt32) {
-            u16(tag); u16(type); u32(count); u32(value)
+        func writeIFD(_ entries: [PlannedEntry], offsets: [UInt16: UInt32]) {
+            u16(UInt16(entries.count))
+            for entry in entries {
+                u16(entry.tag)
+                u16(entry.type)
+                u32(valueCount(entry))
+                if entry.payload.count <= 4 {
+                    tiff.append(contentsOf: entry.payload)
+                    for _ in entry.payload.count..<4 { tiff.append(0) }
+                } else {
+                    u32(offsets[entry.tag] ?? 0)
+                }
+            }
+            u32(0)
         }
         tiff.append(contentsOf: [0x49, 0x49]) // "II"
         u16(42)
         u32(UInt32(ifd0Offset))
-        u16(UInt16(ifd0Count))
-        if let bytes = makeBytes, let offset = makeOffset { entry(271, 2, UInt32(bytes.count), offset) }
-        if let bytes = modelBytes, let offset = modelOffset { entry(272, 2, UInt32(bytes.count), offset) }
-        entry(274, 3, 1, 1) // Orientation = 1, inline SHORT
-        if let bytes = dateBytes, let offset = dateOffset { entry(306, 2, UInt32(bytes.count), offset) }
-        if dateBytes != nil { entry(34665, 4, 1, UInt32(exifOffset)) }
-        u32(0)
-        if let bytes = dateBytes, let offset = dateOffset {
-            u16(1)
-            entry(36867, 2, UInt32(bytes.count), offset)
-            u32(0)
+        writeIFD(ifd0, offsets: ifd0Offsets)
+        writeIFD(exif, offsets: exifOffsets)
+        func place(_ entries: [PlannedEntry], offsets: [UInt16: UInt32]) {
+            for entry in entries where entry.payload.count > 4 {
+                guard let offset = offsets[entry.tag] else { continue }
+                while tiff.count < Int(offset) { tiff.append(0) }
+                tiff.append(contentsOf: entry.payload)
+                if tiff.count % 2 != 0 { tiff.append(0) }
+            }
         }
-        func place(_ bytes: [UInt8]?, at offset: UInt32?) {
-            guard let bytes, let offset else { return }
-            while tiff.count < Int(offset) { tiff.append(0) }
-            tiff.append(contentsOf: bytes)
-            if tiff.count % 2 != 0 { tiff.append(0) }
-        }
-        place(makeBytes, at: makeOffset)
-        place(modelBytes, at: modelOffset)
-        place(dateBytes, at: dateOffset)
+        place(ifd0, offsets: ifd0Offsets)
+        place(exif, offsets: exifOffsets)
 
         var segment: [UInt8] = [0xFF, 0xE1]
         let length = UInt16(2 + 6 + tiff.count)
