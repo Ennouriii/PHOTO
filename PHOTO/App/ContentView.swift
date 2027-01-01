@@ -36,8 +36,8 @@ struct ContentView: View {
             .searchable(text: $searchText, prompt: "Filename, make or model")
             .focusable()
             .focused($contentFocused)
-            .onKeyPress { press in
-                state.handleKeyPress(press) ? .handled : .ignored
+            .onKeyPress(phases: [.down, .up]) { press, phase in
+                state.handleKeyPress(press, phase: phase) ? .handled : .ignored
             }
             .onAppear {
                 contentFocused = true

@@ -90,6 +90,7 @@ final class AppState: ObservableObject {
     private(set) var previewCache: PreviewCache
     private var thumbnailCache: [String: NSImage] = [:]
     private var largePreviewCache: [String: NSImage] = [:]
+    private var heldShortcutKeys: Set<String> = []
 
     init(catalogURL: URL? = nil) {
         let base = (try? FileManager.default.url(
@@ -583,7 +584,7 @@ final class AppState: ObservableObject {
         return event(0, text)
     }
 
-    func handleKeyPress(_ press: KeyPress) -> Bool {
+    func handleKeyPress(_ press: KeyPress, phase: KeyPress.Phases) -> Bool {
         let flags = keyboardResponderFlags()
         // A focused AppKit button keeps its native Space/Return activation.
         if flags.isButton, press.key == .space || press.key == .return {
@@ -598,16 +599,26 @@ final class AppState: ObservableObject {
             preservesControlArrows: flags.preservesControlArrows
         )
         let input = shortcutInput(from: press)
+        let identity = "\(input.keyCode)|\(input.characters)|\(input.modifiers.shift)|\(input.modifiers.command)"
+        if phase.contains(.up) {
+            heldShortcutKeys.remove(identity)
+            return false
+        }
         let action = KeyboardShortcutTranslator.action(for: input, context: context)
         guard action != .none else { return false }
 
-        if press.isRepeat {
+        // KeyPress has no repeat flag; track key-down/key-up phases and
+        // suppress auto-repeat for discrete toggles (arrows and ratings
+        // are idempotent/repeat-safe and pass through).
+        let alreadyHeld = heldShortcutKeys.contains(identity)
+        heldShortcutKeys.insert(identity)
+        if alreadyHeld {
             switch action {
             case .toggleLoupe, .toggleBatchSelection, .openRefine, .togglePick, .toggleReject, .escape,
                  .saveRefineAdjustments, .resetRefineAdjustments, .toggleZoom:
-                return true // consume auto-repeat for discrete toggles
+                return true // consume auto-repeat, keep toggle state stable
             default:
-                break // arrows/ratings may repeat
+                break
             }
         }
 
