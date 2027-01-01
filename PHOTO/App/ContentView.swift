@@ -7,6 +7,7 @@ struct ContentView: View {
         ProcessInfo.processInfo.environment["PHOTO_INITIAL_SECTION"]
     ) ?? .browse
     @State private var searchText = ""
+    @FocusState private var contentFocused: Bool
 
     private var filteredAssets: [AssetRecord] {
         let query = searchText.trimmingCharacters(in: .whitespaces).lowercased()
@@ -33,11 +34,18 @@ struct ContentView: View {
                 statusBar
             }
             .searchable(text: $searchText, prompt: "Filename, make or model")
+            .focusable()
+            .focused($contentFocused)
+            .onKeyPress { press in
+                state.handleKeyPress(press) ? .handled : .ignored
+            }
             .onAppear {
+                contentFocused = true
                 state.setCurrentSection(section ?? .browse)
                 state.setVisibleAssets(filteredAssets)
             }
             .onChange(of: section) { _, newValue in
+                contentFocused = true
                 state.setCurrentSection(newValue ?? .browse)
             }
             .onChange(of: filteredAssets.map(\.id)) { _, _ in
@@ -62,9 +70,9 @@ struct ContentView: View {
         case .ingest:
             IngestSectionView(state: state)
         case .browse:
-            BrowseSectionView(state: state, assets: filteredAssets, cullMode: false)
+            BrowseSectionView(state: state, assets: filteredAssets, cullMode: false, contentFocused: $contentFocused)
         case .cull:
-            BrowseSectionView(state: state, assets: filteredAssets, cullMode: true)
+            BrowseSectionView(state: state, assets: filteredAssets, cullMode: true, contentFocused: $contentFocused)
         case .refine:
             RefineSectionView(state: state)
         case .metadata:
@@ -131,6 +139,7 @@ private struct BrowseSectionView: View {
     @ObservedObject var state: AppState
     let assets: [AssetRecord]
     let cullMode: Bool
+    @Binding var contentFocused: Bool
 
     var body: some View {
         if state.isImportReview {
@@ -177,6 +186,7 @@ private struct BrowseSectionView: View {
                             )
                             .id(asset.id)
                             .onTapGesture {
+                                contentFocused = true
                                 let flags = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
                                 state.selectAsset(
                                     asset,

@@ -90,7 +90,6 @@ final class AppState: ObservableObject {
     private(set) var previewCache: PreviewCache
     private var thumbnailCache: [String: NSImage] = [:]
     private var largePreviewCache: [String: NSImage] = [:]
-    private var keyboardMonitor: Any?
 
     init(catalogURL: URL? = nil) {
         let base = (try? FileManager.default.url(
@@ -140,7 +139,6 @@ final class AppState: ObservableObject {
             store: store
         )
         refreshCacheSize()
-        installKeyboardShortcutMonitor()
         Task { await reload(); await refreshMountedVolumes(); refreshImportSources(); await seedDemoCatalogIfRequested() }
     }
 
@@ -530,25 +528,19 @@ final class AppState: ObservableObject {
 
     // MARK: - Keyboard shortcuts (central monitor)
 
-    private func installKeyboardShortcutMonitor() {
-        guard keyboardMonitor == nil else { return }
-        keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            MainActor.assumeIsolated {
-                guard let self else { return event }
-                return self.handleKeyDown(event) ? nil : event
-            }
-        }
-    }
-
-    private func keyboardResponderFlags() -> (isTextEditing: Bool, preservesControlArrows: Bool) {
-        guard let responder = NSApp.keyWindow?.firstResponder else { return (false, false) }
+    private func keyboardResponderFlags() -> (isTextEditing: Bool, preservesControlArrows: Bool, isButton: Bool) {
+        guard let responder = NSApp.keyWindow?.firstResponder else { return (false, false, false) }
         let isTextEditing = responder is NSTextView || (responder as? NSTextField)?.isEditable == true
         let preservesControlArrows = responder is NSSlider || responder is NSStepper
-        return (isTextEditing, preservesControlArrows)
+        return (isTextEditing, preservesControlArrows, responder is NSButton)
     }
 
-    private func handleKeyDown(_ event: NSEvent) -> Bool {
+    func handleKeyPress(_ press: KeyPress) -> Bool {
         let flags = keyboardResponderFlags()
+        // A focused AppKit button keeps its native Space/Return activation.
+        if flags.isButton, press.keyCode == 49 || press.keyCode == 36 || press.keyCode == 76 {
+            return false
+        }
         let context = ShortcutContext(
             section: currentSection,
             isTextEditing: flags.isTextEditing,
@@ -558,19 +550,19 @@ final class AppState: ObservableObject {
             preservesControlArrows: flags.preservesControlArrows
         )
         let input = ShortcutKeyEvent(
-            keyCode: event.keyCode,
-            characters: event.charactersIgnoringModifiers ?? "",
+            keyCode: press.keyCode,
+            characters: press.characters,
             modifiers: ShortcutModifiers(
-                shift: event.modifierFlags.contains(.shift),
-                command: event.modifierFlags.contains(.command),
-                control: event.modifierFlags.contains(.control),
-                option: event.modifierFlags.contains(.option)
+                shift: press.modifiers.contains(.shift),
+                command: press.modifiers.contains(.command),
+                control: press.modifiers.contains(.control),
+                option: press.modifiers.contains(.option)
             )
         )
         let action = KeyboardShortcutTranslator.action(for: input, context: context)
         guard action != .none else { return false }
 
-        if event.isARepeat {
+        if press.isRepeated {
             switch action {
             case .toggleLoupe, .toggleBatchSelection, .openRefine, .togglePick, .toggleReject, .escape,
                  .saveRefineAdjustments, .resetRefineAdjustments, .toggleZoom:
