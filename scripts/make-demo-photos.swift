@@ -6,7 +6,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
-import Uniforms
+import UniformTypeIdentifiers
 
 let arguments = CommandLine.arguments
 guard arguments.count >= 2 else {
