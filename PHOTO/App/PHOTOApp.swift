@@ -10,5 +10,11 @@ struct PHOTOApp: App {
                 .environmentObject(state)
         }
         .windowResizability(.contentMinSize)
+        .commands {
+            CommandMenu("Help") {
+                Button("Keyboard Shortcuts") { state.isKeyboardShortcutsPresented = true }
+                    .keyboardShortcut("?", modifiers: [.command, .shift])
+            }
+        }
     }
 }
