@@ -98,14 +98,8 @@ final class PHOTOTests: XCTestCase {
         try Data("not an image".utf8).write(to: folder.appendingPathComponent("notes.txt"))
 
         let probeURL = folder.appendingPathComponent("DSC0002.jpg")
-        let probeData = try Data(contentsOf: probeURL)
-        let probeHasMake = probeData.range(of: Data("FUJIFILM".utf8)) != nil
-        var probeProps: NSDictionary?
-        if let probeSource = CGImageSourceCreateWithURL(probeURL as CFURL, nil),
-           let copied = CGImageSourceCopyPropertiesAtIndex(probeSource, 0, nil) {
-            probeProps = copied as NSDictionary
-        }
-        XCTAssertTrue(probeHasMake && probeProps?["TIFF"] != nil, "PROBE bytes=\(probeHasMake) props=\(String(describing: probeProps)) direct=\(BrowsePipeline.readImageMetadata(url: probeURL))")
+        let direct = BrowsePipeline.readImageMetadata(url: probeURL)
+        XCTAssertEqual(direct.model, "X-H2S", "READER direct make=\(String(describing: direct.make)) model=\(String(describing: direct.model)) capture=\(String(describing: direct.captureTime))")
 
         let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog.sqlite3"))
         try await store.addCameraBody(CameraBodyRecord(make: "FUJIFILM", model: "X-H2S", nickname: "Body 1"))
@@ -413,35 +407,98 @@ final class PHOTOTests: XCTestCase {
     private func writeJPEG(url: URL, width: Int, height: Int, make: String? = nil, model: String? = nil, date: String? = nil) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let image = makeCGImage(width: width, height: height)
-        // Step 1: encode a clean JPEG. (CGImageDestinationAddImage silently
-        // drops TIFF/EXIF metadata dictionaries on this SDK; the documented
-        // working route is AddImageFromSource over an encoded source.)
         let clean = NSMutableData()
-        let cleanDestination = CGImageDestinationCreateWithData(clean as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil)!
-        CGImageDestinationAddImage(cleanDestination, image, ["LossyCompressionQuality": 0.9] as CFDictionary)
-        XCTAssertTrue(CGImageDestinationFinalize(cleanDestination))
-        guard make != nil || model != nil || date != nil,
-              let source = CGImageSourceCreateWithData(clean as CFData, nil)
-        else {
-            try Data(clean).write(to: url)
-            return
-        }
-        // Step 2: re-wrap the encoded JPEG carrying the requested metadata.
-        let data = NSMutableData()
-        let destination = CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil)!
-        var properties: [String: Any] = ["LossyCompressionQuality": 0.9]
-        var tiff: [String: Any] = ["Orientation": 1, "XResolution": 300, "YResolution": 300, "ResolutionUnit": 2]
-        if let make { tiff["Make"] = make }
-        if let model { tiff["Model"] = model }
-        if let date { tiff["DateTime"] = date }
-        properties["TIFF"] = tiff
-        if let date {
-            properties["Exif"] = ["DateTimeOriginal": date]
-        }
-        CGImageDestinationAddImageFromSource(destination, source, 0, properties as CFDictionary)
-        CGImageDestinationSetProperties(destination, properties as CFDictionary)
+        let destination = CGImageDestinationCreateWithData(clean as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, image, ["LossyCompressionQuality": 0.9] as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
-        try Data(data).write(to: url)
+        var jpeg = Data(clean)
+        if make != nil || model != nil || date != nil {
+            // ImageIO's JPEG encoder drops TIFF/EXIF dictionaries passed via
+            // CGImageDestination on this SDK, so fixtures splice a minimal
+            // EXIF APP1 segment in by hand (same technique as production XMP).
+            let segment = makeEXIFAPP1Segment(make: make, model: model, date: date)
+            jpeg = splicedEXIF(segment: segment, into: jpeg)
+        }
+        try jpeg.write(to: url)
+    }
+
+    /// Minimal little-endian EXIF APP1: IFD0 with Make/Model/Orientation/
+    /// DateTime + EXIF IFD pointer, EXIF IFD with DateTimeOriginal.
+    private func makeEXIFAPP1Segment(make: String?, model: String?, date: String?) -> Data {
+        func asciiBytes(_ string: String) -> [UInt8] { Array(string.utf8) + [0] }
+        let makeBytes = make.map(asciiBytes)
+        let modelBytes = model.map(asciiBytes)
+        let dateBytes = date.map(asciiBytes)
+
+        var ifd0Count = 1 // Orientation always present
+        if makeBytes != nil { ifd0Count += 1 }
+        if modelBytes != nil { ifd0Count += 1 }
+        if dateBytes != nil { ifd0Count += 2 } // DateTime + ExifIFD pointer
+        let exifCount = dateBytes != nil ? 1 : 0
+
+        let ifd0Offset = 8
+        let exifOffset = ifd0Offset + 2 + ifd0Count * 12 + 4
+        var cursor = exifOffset + 2 + exifCount * 12 + 4
+        func alloc(_ bytes: [UInt8]) -> UInt32 {
+            let offset = UInt32(cursor)
+            cursor += bytes.count
+            if cursor % 2 != 0 { cursor += 1 }
+            return offset
+        }
+        let makeOffset = makeBytes.map(alloc)
+        let modelOffset = modelBytes.map(alloc)
+        let dateOffset = dateBytes.map(alloc)
+
+        var tiff: [UInt8] = []
+        func u16(_ value: UInt16) { tiff.append(UInt8(value & 0xFF)); tiff.append(UInt8((value >> 8) & 0xFF)) }
+        func u32(_ value: UInt32) { for shift in stride(from: 0, to: 32, by: 8) { tiff.append(UInt8((value >> shift) & 0xFF)) } }
+        func entry(_ tag: UInt16, _ type: UInt16, _ count: UInt32, _ value: UInt32) {
+            u16(tag); u16(type); u32(count); u32(value)
+        }
+        tiff.append(contentsOf: [0x49, 0x49]) // "II"
+        u16(42)
+        u32(UInt32(ifd0Offset))
+        u16(UInt16(ifd0Count))
+        if let bytes = makeBytes, let offset = makeOffset { entry(271, 2, UInt32(bytes.count), offset) }
+        if let bytes = modelBytes, let offset = modelOffset { entry(272, 2, UInt32(bytes.count), offset) }
+        entry(274, 3, 1, 1) // Orientation = 1, inline SHORT
+        if let bytes = dateBytes, let offset = dateOffset { entry(306, 2, UInt32(bytes.count), offset) }
+        if dateBytes != nil { entry(34665, 4, 1, UInt32(exifOffset)) }
+        u32(0)
+        if let bytes = dateBytes, let offset = dateOffset {
+            u16(1)
+            entry(36867, 2, UInt32(bytes.count), offset)
+            u32(0)
+        }
+        func place(_ bytes: [UInt8]?, at offset: UInt32?) {
+            guard let bytes, let offset else { return }
+            while tiff.count < Int(offset) { tiff.append(0) }
+            tiff.append(contentsOf: bytes)
+            if tiff.count % 2 != 0 { tiff.append(0) }
+        }
+        place(makeBytes, at: makeOffset)
+        place(modelBytes, at: modelOffset)
+        place(dateBytes, at: dateOffset)
+
+        var segment: [UInt8] = [0xFF, 0xE1]
+        let length = UInt16(2 + 6 + tiff.count)
+        segment.append(UInt8((length >> 8) & 0xFF))
+        segment.append(UInt8(length & 0xFF))
+        segment.append(contentsOf: Array("Exif".utf8) + [0, 0])
+        segment.append(contentsOf: tiff)
+        return Data(segment)
+    }
+
+    private func splicedEXIF(segment: Data, into jpeg: Data) -> Data {
+        var result = [UInt8](jpeg)
+        guard result.count > 6, result[0] == 0xFF, result[1] == 0xD8 else { return jpeg }
+        var insertAt = 2
+        if result[2] == 0xFF, result[3] == 0xE0 {
+            let app0Length = (Int(result[4]) << 8) | Int(result[5])
+            insertAt = 2 + 2 + app0Length
+        }
+        result.insert(contentsOf: segment, at: insertAt)
+        return Data(result)
     }
 
     private func scanBytes(of data: Data) -> Data {
