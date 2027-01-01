@@ -2,7 +2,7 @@
 
 **Status:** Complete for the M1 exit criteria in [10](10-first-prototype-milestones-and-tests.md).
 **Approved:** 2027-01-01
-**Initial green CI run:** `53125731697` on commit `13430b3` (branch `arena/87350e9e-photo`)
+**Verification runs:** `53125731697` on commit `13430b3`; final verified code commit `f474191` in run `53125946349` (branch `arena/87350e9e-photo`)
 
 ## Implemented
 
@@ -16,13 +16,13 @@
 
 ## Verified evidence
 
-CI run `53125731697` completed successfully with every step green:
+CI runs `53125731697` and `53125946349` completed successfully with every step green. The final run's diagnostics check recorded: `Executed 5 tests, with 0 failures` for `PHOTOTests`.
 
 1. Report toolchain versions — macOS 15.8.3, Xcode 16.4, Swift 6.1.2, Rust 1.100.1 as verified in [00](00-environment-verification.md).
 2. Rust unit tests (`cargo test --manifest-path Rust/photocore/Cargo.toml`).
 3. `xcodebuild build-for-testing` for `PHOTO` scheme on `platform=macOS,arch=arm64`.
 4. Hosted Swift unit tests (`xcodebuild test-without-building`, five tests covering ABI version, empty input, known FNV-1a vectors, chunk concatenation, and the module skeleton).
-5. Headless launch smoke test and screenshot; `PHOTO-M1-screenshot` artifact exists (126,580 bytes). The screenshot script fails CI if the process does not start or the PNG is empty.
+5. Headless launch smoke test and screenshot; final `PHOTO-M1-screenshot` artifact is 126,825 bytes and `PHOTO-M1-logs` is 15,640 bytes. The screenshot script fails CI if the process does not start or the PNG is empty.
 
 The sandbox could not download the artifact zip (the same results-receiver EOF seen for raw logs), so the screenshot was verified by the CI script and artifact metadata rather than visual inspection from Linux. The workflow no longer depends on log downloads for future diagnosis: it uploads `PHOTO-M1-logs` and publishes a `PHOTO M1 Diagnostics` check-run summary.
 
@@ -37,7 +37,7 @@ The sandbox could not download the artifact zip (the same results-receiver EOF s
 
 | Criterion (doc 10) | Evidence |
 |---|---|
-| CI green on `macos-15` | Run `53125731697`: success |
+| CI green on `macos-15` | Runs `53125731697` and `53125946349`: success |
 | `xcodebuild build-for-testing` | Compile step success on the arm64 destination |
 | Unit tests | Rust `cargo test` and hosted Swift `PHOTOTests` success |
 | Rust staticlib smoke link | Xcode Rust build phase + Swift call from the running app and tests |
