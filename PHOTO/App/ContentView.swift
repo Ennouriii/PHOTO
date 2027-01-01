@@ -669,7 +669,7 @@ private struct MetadataFieldsView: View {
     private static let modelReleaseChoices = ["Not Applicable", "Unknown", "No Model Release", "Limited or Restricted Release", "Model Release on File"]
     private static let propertyReleaseChoices = ["Not Applicable", "Unknown", "No Property Release", "Limited or Restricted Release", "Property Release on File"]
 
-    private func section<Content: View>(_ id: String, title: String, @ViewBuilder content: () -> Content) -> some View {
+    private func section<Content: View>(_ id: String, title: String, @ViewBuilder content: @escaping () -> Content) -> some View {
         DisclosureGroup(isExpanded: sectionBinding(id)) {
             VStack(alignment: .leading, spacing: 8) {
                 content()
