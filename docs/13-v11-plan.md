@@ -74,3 +74,29 @@ macOS 15.8.3 arm64. The v1.0.0 release is preserved untouched.
 No AI features, cloud, video, layers/masking/HSL/curves, collections
 system, social publishing, extra export formats, or new heavy
 dependencies. Extended-XMP rewriting stays refused.
+
+## Execution status (2027-01-01)
+
+- **V11-M1** preview cache — done (`51a0df6` + fixes). Embedded-preview
+  only for RAW; offline hits via catalogued stat; LRU eviction; Settings
+  controls. 4 tests.
+- **V11-M2** metadata round-trip suite — done. JPEG (EXIF+IPTC+GPS+
+  unknown-XMP preservation), RAW sidecar (all core fields + unknowns),
+  GPS carry-through export. No preservation bugs found by the suite.
+- **V11-M3** volume auto-recognition — done. Marker stamping on
+  registration; UUID → marker → path reconciliation at launch;
+  moved/renamed/offline reporting. Test covers move+rename+offline.
+- **V11-M4** batch cull — done. Multi-select via context menu;
+  catalog-first updates; pending-write queue flushed automatically on
+  volume reconnect. Test covers offline queue → partial flush → drain.
+- **V11-M5** export upgrades — done. 5/10/20 MB seed presets (existing
+  catalogs upgraded via INSERT OR IGNORE), filename templates,
+  remembered destination, progress + cancellation. 3 tests.
+- **V11-M6** benchmarks/LibRaw/hardened runtime/fixtures — done.
+  Benchmark regression test runs in CI; LibRaw evaluation in
+  `docs/15-libraw-evaluation.md` (decision: keep Apple engine);
+  hardened runtime enabled; `scripts/fetch-fixtures.sh` downloads
+  licensed fixtures outside the repo with SHA-256 verification.
+- **V11-M7** release 1.1.0 — in progress: version bump this commit;
+  benchmark figures land in `docs/14-v11-benchmarks.md`; status in
+  `docs/17-v11-status.md`; then PR #2 → tag `v1.1.0`.

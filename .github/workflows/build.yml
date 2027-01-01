@@ -148,6 +148,14 @@ jobs:
               tail -n 80 "$OUT/unit-tests.txt" || true
               echo '```'
             fi
+            if [[ -f "$RUNNER_TEMP/photo-benchmarks.txt" ]]; then
+              echo ""
+              echo "### Benchmarks"
+              echo ""
+              echo '```text'
+              cat "$RUNNER_TEMP/photo-benchmarks.txt"
+              echo '```'
+            fi
           } > "$DIAGNOSTICS"
           cat "$DIAGNOSTICS" >> "$GITHUB_STEP_SUMMARY"
           BODY=$(cat "$DIAGNOSTICS")
