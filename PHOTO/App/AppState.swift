@@ -22,8 +22,16 @@ final class AppState: ObservableObject {
     /// `RefineService` (shared GPU context, no JPEG round-trip).
     @Published private(set) var refineCGImage: CGImage?
     @Published private(set) var isRefineRendering = false
+    /// While true, the preview renders straightened-but-uncropped and
+    /// the crop overlay rectangle is shown on it.
+    @Published private(set) var isCropToolActive = false
+    /// Aspect of the source frame being refined (crop lock target),
+    /// refreshed once per asset by the render scheduler.
+    @Published private(set) var refineSourceAspect: Double = 3.0 / 2.0
+    private var refineSourceAspectAssetID: String?
     private var refineRenderTask: Task<Void, Never>?
     private var refineRenderGeneration = 0
+    private var refineRenderInFlight = false
     @Published private(set) var relinkCandidates: [RelinkCandidateRecord] = []
     @Published private(set) var exportReport: ExportReport?
     @Published private(set) var exportPresets: [ExportPreset] = []
@@ -44,6 +52,11 @@ final class AppState: ObservableObject {
     /// batch (`selectionIDs`) are deliberately separate concepts.
     @Published private(set) var selectionAnchorID: String?
     @Published private(set) var isLoupePresented = false
+    /// Loupe base fit mode (Fit / actual 100% / Fill); Space always opens
+    /// in Fit so the whole frame is visible first.
+    @Published private(set) var loupeZoomMode: LoupeZoomMode = .fit
+    /// Manual zoom multiplier on top of `loupeZoomMode`'s base scale
+    /// (⌘+/⌘−). 1 = the mode's exact scale.
     @Published private(set) var loupeZoomScale: Double = 1
     @Published private(set) var refineZoomScale: Double = 1
     @Published var browseGridColumnCount: Int = 4
@@ -224,7 +237,10 @@ final class AppState: ObservableObject {
     }
 
     func loupeImage(for asset: AssetRecord, cullMode: Bool) -> NSImage? {
-        largePreview(for: asset, maxPixelSize: cullMode ? 2560 : 1600)
+        // Full embedded-preview resolution (4416px on the X-H2S corpus):
+        // the loupe's 100% mode is only honest at native preview pixels.
+        // Still embedded-only for RAW — never a sensor decode here.
+        largePreview(for: asset, maxPixelSize: 4416)
     }
 
     // MARK: - Keyboard workflow state (mirrored from ContentView)
@@ -254,6 +270,7 @@ final class AppState: ObservableObject {
     func toggleLoupe() {
         guard currentSection == .browse || currentSection == .cull, selectedAsset != nil else { return }
         isLoupePresented.toggle()
+        loupeZoomMode = .fit
         loupeZoomScale = 1
         statusMessage = isLoupePresented
             ? "Loupe: arrow keys move, Space returns to the contact sheet."
@@ -267,11 +284,24 @@ final class AppState: ObservableObject {
         }
     }
 
-    func zoomLoupe(by factor: Double) {
-        loupeZoomScale = min(8, max(0.25, loupeZoomScale * factor))
+    func setLoupeZoomMode(_ mode: LoupeZoomMode) {
+        loupeZoomMode = mode
+        loupeZoomScale = 1
     }
 
-    func resetLoupeZoom() { loupeZoomScale = 1 }
+    func zoomLoupe(by factor: Double) {
+        loupeZoomScale = min(8, max(0.1, loupeZoomScale * factor))
+    }
+
+    /// ⌘0: back to Fit at multiplier 1.
+    func resetLoupeZoom() {
+        loupeZoomMode = .fit
+        loupeZoomScale = 1
+    }
+
+    func toggleLoupeActualSize() {
+        setLoupeZoomMode(loupeZoomMode == .actual ? .fit : .actual)
+    }
 
     func zoomRefine(by factor: Double) {
         refineZoomScale = min(8, max(0.25, refineZoomScale * factor))
@@ -461,6 +491,8 @@ final class AppState: ObservableObject {
     private func showAsset(_ asset: AssetRecord) {
         selectedAssetID = asset.id
         refineCGImage = nil
+        isCropToolActive = false
+        refineSourceAspectAssetID = nil
         loupeZoomScale = 1
         refineZoomScale = 1
         Task {
@@ -1085,14 +1117,22 @@ final class AppState: ObservableObject {
 
     // MARK: - Refine
 
-    /// Aspect (width/height) of the frame being refined, for the crop
-    /// aspect lock. Uses the live render when available; rendering
-    /// re-enforces the lock against the true frame aspect regardless.
-    var refineFrameAspect: Double {
-        if let image = refineCGImage, image.height > 0 {
-            return Double(image.width) / Double(image.height)
-        }
-        return 3.0 / 2.0
+    /// Aspect (width/height) of the source frame being refined — the
+    /// crop aspect lock's target. Refreshed once per asset by the
+    /// render scheduler.
+    var refineFrameAspect: Double { refineSourceAspect }
+
+    /// Aspect of the straightened canvas (the rotated frame's bounding
+    /// box), derived from the source aspect and the current angle.
+    /// Crop fractions apply to this canvas after straightening.
+    var refineCanvasAspect: Double {
+        let aspect = max(refineSourceAspect, 0.01)
+        let radians = abs(adjustmentsDraft.straightenDegrees) * .pi / 180
+        let cosine = abs(cos(radians))
+        let sine = abs(sin(radians))
+        let width = aspect * cosine + sine
+        let height = aspect * sine + cosine
+        return height > 0 ? width / height : aspect
     }
 
     /// Sendable carrier for a rendered CGImage crossing from the
@@ -1106,38 +1146,95 @@ final class AppState: ObservableObject {
         scheduleRefineRender(immediate: true)
     }
 
-    /// Debounced live preview: slider movements schedule a render
-    /// ~150 ms later; only the newest generation may publish its image,
-    /// so fast dragging never shows a stale frame. The render itself
-    /// runs off the main actor through the shared CIContext at preview
-    /// size (1600 px) — RAW full decode happens only here, never while
-    /// browsing.
+    func setCropToolActive(_ active: Bool) {
+        guard isCropToolActive != active else { return }
+        isCropToolActive = active
+        scheduleRefineRender()
+    }
+
+    /// Live preview scheduler. Contract:
+    ///  - 40 ms debounce while dragging (was 150 ms), then a fast
+    ///    1024px pass; once the user pauses ~250 ms, a settled 1600px
+    ///    pass replaces it — progressive, Lightroom-style.
+    ///  - Renders are serialized (`refineRenderInFlight` slot): a tick
+    ///    that arrives mid-render waits, then renders only the newest
+    ///    adjustments. Concurrent RAW decodes from fast dragging —
+    ///    the old behaviour — are impossible now.
+    ///  - While the crop tool is active the preview renders without
+    ///    the crop (straightened full frame) for the overlay.
+    /// The render itself runs off the main actor through
+    /// `RefineService`, which decodes RAW at preview scale and caches
+    /// the decode, so Light/Colour ticks are near-instant.
     func scheduleRefineRender(immediate: Bool = false) {
         guard let asset = selectedAsset, let url = assetURL(asset), isAvailable(asset) else { return }
+        if refineSourceAspectAssetID != asset.id {
+            refineSourceAspect = RefineService.sourceFrameAspect(url: url)
+            refineSourceAspectAssetID = asset.id
+        }
         let adjustments = adjustmentsDraft
         let assetID = asset.id
+        let includeCrop = !isCropToolActive
         refineRenderGeneration += 1
         let generation = refineRenderGeneration
         refineRenderTask?.cancel()
         isRefineRendering = true
         refineRenderTask = Task { [weak self] in
             if !immediate {
-                try? await Task.sleep(for: .milliseconds(150))
+                try? await Task.sleep(for: .milliseconds(40))
             }
-            guard !Task.isCancelled else { return }
-            let boxed = await Task.detached(priority: .userInitiated) { () -> RefineImageBox in
-                RefineImageBox(image: RefineService.render(url: url, adjustments: adjustments, maxDimension: 1600))
-            }.value
-            let cgImage = boxed.image
             guard let self, !Task.isCancelled,
                   self.refineRenderGeneration == generation,
                   self.selectedAssetID == assetID
             else { return }
-            self.refineCGImage = cgImage
-            self.isRefineRendering = false
-            if cgImage == nil {
-                self.statusMessage = "Refine render failed for \(asset.filename) (unsupported RAW decoder?)."
-            }
+
+            // Fast interactive pass (or the only pass, when immediate).
+            let fastDimension = immediate ? 1600 : 1024
+            guard await self.acquireRefineRenderSlot(generation: generation) else { return }
+            let fastBox = await Task.detached(priority: .userInitiated) { () -> RefineImageBox in
+                RefineImageBox(image: RefineService.render(url: url, adjustments: adjustments, maxDimension: fastDimension, includeCrop: includeCrop))
+            }.value
+            self.releaseRefineRenderSlot()
+            self.publishRefineImage(fastBox.image, generation: generation, assetID: assetID, filename: asset.filename)
+            if immediate { return }
+
+            // Settled pass once the drag pauses.
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled,
+                  self.refineRenderGeneration == generation,
+                  self.selectedAssetID == assetID
+            else { return }
+            self.isRefineRendering = true
+            guard await self.acquireRefineRenderSlot(generation: generation) else { return }
+            let settledBox = await Task.detached(priority: .userInitiated) { () -> RefineImageBox in
+                RefineImageBox(image: RefineService.render(url: url, adjustments: adjustments, maxDimension: 1600, includeCrop: includeCrop))
+            }.value
+            self.releaseRefineRenderSlot()
+            self.publishRefineImage(settledBox.image, generation: generation, assetID: assetID, filename: asset.filename)
+        }
+    }
+
+    /// One-at-a-time gate for detached preview renders. Waiters poll
+    /// cheaply; stale generations give up instead of rendering.
+    private func acquireRefineRenderSlot(generation: Int) async -> Bool {
+        while refineRenderInFlight {
+            guard !Task.isCancelled, refineRenderGeneration == generation else { return false }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        guard !Task.isCancelled, refineRenderGeneration == generation else { return false }
+        refineRenderInFlight = true
+        return true
+    }
+
+    private func releaseRefineRenderSlot() {
+        refineRenderInFlight = false
+    }
+
+    private func publishRefineImage(_ image: CGImage?, generation: Int, assetID: String, filename: String) {
+        guard refineRenderGeneration == generation, selectedAssetID == assetID else { return }
+        refineCGImage = image
+        isRefineRendering = false
+        if image == nil {
+            statusMessage = "Refine render failed for \(filename) (unsupported RAW decoder?)."
         }
     }
 

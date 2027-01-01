@@ -262,12 +262,23 @@ private struct LoupeView: View {
                     Text("Pick").font(.caption.bold()).foregroundStyle(.green)
                 }
                 Spacer()
-                Text(cullMode ? "2560 px embedded preview" : "1600 px embedded preview")
-                    .font(.caption).foregroundStyle(.secondary)
+                if let image {
+                    Text("\(pixelWidth(of: image))×\(pixelHeight(of: image)) preview")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Picker("Zoom mode", selection: Binding(
+                    get: { state.loupeZoomMode },
+                    set: { state.setLoupeZoomMode($0) }
+                )) {
+                    ForEach(LoupeZoomMode.allCases, id: \.self) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 180)
                 Button("−") { state.zoomLoupe(by: 0.8) }
-                Text("\(Int(state.loupeZoomScale * 100))%").font(.caption.monospaced()).frame(width: 44)
                 Button("+") { state.zoomLoupe(by: 1.25) }
-                Button("Fit (⌘0)") { state.resetLoupeZoom() }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -275,13 +286,46 @@ private struct LoupeView: View {
             GeometryReader { proxy in
                 ScrollView([.horizontal, .vertical]) {
                     if let image {
-                        let size = fittedSize(for: image, in: proxy.size, zoom: state.loupeZoomScale)
-                        Image(nsImage: image)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: size.width, height: size.height)
-                            .clipped()
-                            .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                        let pixelWidth = Double(pixelWidth(of: image))
+                        let pixelHeight = Double(pixelHeight(of: image))
+                        let size = state.loupeZoomMode.displaySize(
+                            imageWidth: pixelWidth,
+                            imageHeight: pixelHeight,
+                            containerWidth: Double(proxy.size.width),
+                            containerHeight: Double(proxy.size.height),
+                            manualScale: state.loupeZoomScale
+                        )
+                        let baseScale = state.loupeZoomMode.baseScale(
+                            imageWidth: pixelWidth,
+                            imageHeight: pixelHeight,
+                            containerWidth: Double(proxy.size.width),
+                            containerHeight: Double(proxy.size.height)
+                        )
+                        ZStack {
+                            Color.clear.frame(
+                                width: max(size.width, proxy.size.width),
+                                height: max(size.height, proxy.size.height)
+                            )
+                            Image(nsImage: image)
+                                .resizable()
+                                .interpolation(.high)
+                                .frame(width: size.width, height: size.height)
+                                .onTapGesture(count: 2) { state.toggleLoupeActualSize() }
+                                .help("Double-click: Fit ⇄ 100%")
+                        }
+                        .frame(
+                            width: max(size.width, proxy.size.width),
+                            height: max(size.height, proxy.size.height)
+                        )
+                        .overlay(alignment: .bottomTrailing) {
+                            Text("\(Int((baseScale * state.loupeZoomScale * 100).rounded()))%")
+                                .font(.caption.monospaced())
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                                .foregroundStyle(.white)
+                                .padding(10)
+                        }
                     } else {
                         VStack(spacing: 10) {
                             ProgressView()
@@ -294,7 +338,7 @@ private struct LoupeView: View {
             }
             Divider()
             HStack(spacing: 12) {
-                Text("←/→ move · Shift+1–5 rate · X batch · P pick · R reject · Space contact sheet")
+                Text("←/→ move · double-click 100% ⇄ Fit · ⌘0 Fit · Shift+1–5 rate · X batch · P pick · R reject · Space contact sheet")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Done (Space)") { state.closeLoupe() }
@@ -309,12 +353,12 @@ private struct LoupeView: View {
         }
     }
 
-    private func fittedSize(for image: NSImage, in container: CGSize, zoom: Double) -> CGSize {
-        let aspect = image.size.height > 0 ? image.size.width / image.size.height : 1.5
-        let safeAspect = aspect > 0 ? aspect : 1.5
-        let fitWidth = min(container.width, container.height * safeAspect)
-        let fitHeight = fitWidth / safeAspect
-        return CGSize(width: fitWidth * zoom, height: fitHeight * zoom)
+    private func pixelWidth(of image: NSImage) -> Int {
+        Int(image.representations.first?.pixelsWide ?? Int(image.size.width))
+    }
+
+    private func pixelHeight(of image: NSImage) -> Int {
+        Int(image.representations.first?.pixelsHigh ?? Int(image.size.height))
     }
 }
 
@@ -477,7 +521,9 @@ private extension String {
 
 /// Editable PhotoMetadata fields shared by the inspector and Metadata section.
 ///
-/// Organised as collapsible IPTC-flavoured sections (P3, docs/20).
+/// Organised Lightroom-style: Rating/Flag/Label first, then Description,
+/// Creator, Location, Rights, and classification (collapsible IPTC
+/// sections, P3 / docs/20).
 /// A field whose draft value differs from the loaded baseline shows an
 /// orange dot. Batch application uses patch semantics: only non-empty
 /// draft fields are applied, and the per-photo text fields (caption,
@@ -499,71 +545,6 @@ private struct MetadataFieldsView: View {
                 }
             }
             .controlSize(.small)
-
-            section("description", title: "Description") {
-                captionField("Caption", keyPath: \.caption)
-                captionField("Headline", keyPath: \.headline)
-                captionField("Description writer", keyPath: \.descriptionWriter)
-                captionField("Instructions", keyPath: \.instructions)
-                captionField("Date created (ISO 8601)", keyPath: \.dateCreated)
-                listField("Keywords (comma separated)", keyPath: \.keywords)
-                listField("Hierarchical keywords (a|b, a|c)", keyPath: \.hierarchicalKeywords)
-            }
-
-            section("creator", title: "Creator") {
-                captionField("Creator", keyPath: \.creator)
-                captionField("Job title", keyPath: \.creatorJobTitle)
-                captionField("Credit line", keyPath: \.creditLine)
-                captionField("Source", keyPath: \.source)
-                captionField("Contact email", keyPath: \.creatorEmail)
-                captionField("Contact phone", keyPath: \.creatorPhone)
-                captionField("Contact website", keyPath: \.creatorWebsite)
-                captionField("Contact address", keyPath: \.creatorAddress)
-                captionField("Contact city", keyPath: \.creatorCity)
-                captionField("Contact state/province", keyPath: \.creatorStateProvince)
-                captionField("Contact country", keyPath: \.creatorCountry)
-                captionField("Contact postal code", keyPath: \.creatorPostalCode)
-            }
-
-            section("rights", title: "Rights & usage") {
-                captionField("Copyright", keyPath: \.copyright)
-                listField("Copyright owners (comma separated)", keyPath: \.copyrightOwners)
-                captionField("Usage terms", keyPath: \.usageTerms)
-                captionField("Web statement", keyPath: \.webStatement)
-                releasePicker("Model release status", keyPath: \.modelReleaseStatus, choices: Self.modelReleaseChoices)
-                releasePicker("Property release status", keyPath: \.propertyReleaseStatus, choices: Self.propertyReleaseChoices)
-                captionField("Job ID", keyPath: \.jobID)
-                captionField("Transmission reference", keyPath: \.transmissionReference)
-            }
-
-            section("location", title: "Location") {
-                captionField("City", keyPath: \.city)
-                captionField("State / province", keyPath: \.stateProvince)
-                captionField("Country", keyPath: \.country)
-                captionField("Country code (ISO)", keyPath: \.countryCode)
-                captionField("Sublocation", keyPath: \.sublocation)
-                captionField("World region", keyPath: \.worldRegion)
-                HStack(spacing: 8) {
-                    TextField("GPS latitude", text: Binding(
-                        get: { draft.gpsLatitude.map { String($0) } ?? "" },
-                        set: { state.metadataDraft.gpsLatitude = Double($0) }
-                    ))
-                    .textFieldStyle(.roundedBorder)
-                    TextField("GPS longitude", text: Binding(
-                        get: { draft.gpsLongitude.map { String($0) } ?? "" },
-                        set: { state.metadataDraft.gpsLongitude = Double($0) }
-                    ))
-                    .textFieldStyle(.roundedBorder)
-                }
-            }
-
-            section("genre", title: "Genre, people & subjects") {
-                captionField("Intellectual genre", keyPath: \.intellectualGenre)
-                listField("Scene codes (comma separated)", keyPath: \.sceneCodes)
-                listField("Subject codes (comma separated)", keyPath: \.subjectCodes)
-                listField("People in image (comma separated)", keyPath: \.personsShown)
-                listField("Organisations in image (comma separated)", keyPath: \.organisationsShown)
-            }
 
             section("culling", title: "Rating, flag & label") {
                 Picker("Rating", selection: Binding(
@@ -597,6 +578,71 @@ private struct MetadataFieldsView: View {
                     captionField("External label (preserved verbatim)", keyPath: \.externalLabelRaw)
                         .help("Unknown label '\(raw)' from another tool; saved back unchanged unless you pick a label above.")
                 }
+            }
+
+            section("description", title: "Description") {
+                captionField("Caption", keyPath: \.caption)
+                listField("Keywords (comma separated)", keyPath: \.keywords)
+                listField("Hierarchical keywords (a|b, a|c)", keyPath: \.hierarchicalKeywords)
+                captionField("Headline", keyPath: \.headline)
+                captionField("Date created (ISO 8601)", keyPath: \.dateCreated)
+                captionField("Description writer", keyPath: \.descriptionWriter)
+                captionField("Instructions", keyPath: \.instructions)
+            }
+
+            section("creator", title: "Creator") {
+                captionField("Creator", keyPath: \.creator)
+                captionField("Job title", keyPath: \.creatorJobTitle)
+                captionField("Credit line", keyPath: \.creditLine)
+                captionField("Source", keyPath: \.source)
+                captionField("Contact email", keyPath: \.creatorEmail)
+                captionField("Contact phone", keyPath: \.creatorPhone)
+                captionField("Contact website", keyPath: \.creatorWebsite)
+                captionField("Contact address", keyPath: \.creatorAddress)
+                captionField("Contact city", keyPath: \.creatorCity)
+                captionField("Contact state/province", keyPath: \.creatorStateProvince)
+                captionField("Contact country", keyPath: \.creatorCountry)
+                captionField("Contact postal code", keyPath: \.creatorPostalCode)
+            }
+
+            section("location", title: "Location") {
+                captionField("City", keyPath: \.city)
+                captionField("State / province", keyPath: \.stateProvince)
+                captionField("Country", keyPath: \.country)
+                captionField("Country code (ISO)", keyPath: \.countryCode)
+                captionField("Sublocation", keyPath: \.sublocation)
+                captionField("World region", keyPath: \.worldRegion)
+                HStack(spacing: 8) {
+                    TextField("GPS latitude", text: Binding(
+                        get: { draft.gpsLatitude.map { String($0) } ?? "" },
+                        set: { state.metadataDraft.gpsLatitude = Double($0) }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    TextField("GPS longitude", text: Binding(
+                        get: { draft.gpsLongitude.map { String($0) } ?? "" },
+                        set: { state.metadataDraft.gpsLongitude = Double($0) }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                }
+            }
+
+            section("rights", title: "Rights & usage") {
+                captionField("Copyright", keyPath: \.copyright)
+                listField("Copyright owners (comma separated)", keyPath: \.copyrightOwners)
+                captionField("Usage terms", keyPath: \.usageTerms)
+                captionField("Web statement", keyPath: \.webStatement)
+                releasePicker("Model release status", keyPath: \.modelReleaseStatus, choices: Self.modelReleaseChoices)
+                releasePicker("Property release status", keyPath: \.propertyReleaseStatus, choices: Self.propertyReleaseChoices)
+                captionField("Job ID", keyPath: \.jobID)
+                captionField("Transmission reference", keyPath: \.transmissionReference)
+            }
+
+            section("genre", title: "People, organisations & codes") {
+                captionField("Intellectual genre", keyPath: \.intellectualGenre)
+                listField("Scene codes (comma separated)", keyPath: \.sceneCodes)
+                listField("Subject codes (comma separated)", keyPath: \.subjectCodes)
+                listField("People in image (comma separated)", keyPath: \.personsShown)
+                listField("Organisations in image (comma separated)", keyPath: \.organisationsShown)
             }
 
             Divider()
@@ -748,162 +794,206 @@ private struct MetadataFieldsView: View {
 
 private struct IngestSectionView: View {
     @ObservedObject var state: AppState
+    @State private var showMaintenance = false
+
+    private var selectedSource: ImportSourceVolume? {
+        state.importSources.first { $0.id == state.selectedImportSourceRoot }
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Import").font(.title2.bold())
-                        .onAppear { state.refreshImportSources() }
                     Spacer()
                     Text("Catalog: \(state.catalogName)")
                         .font(.caption).foregroundStyle(.secondary)
                     Button("Manage Catalog…") { state.pendingSection = .settings }
                 }
-                Text("Select a card, review its photos in Browse, then copy the selected ones to your library. Originals on the card are never moved or deleted.")
+                Text("Three steps, like Lightroom: ① pick where photos come from, ② where copies go, ③ review thumbnails and import. Originals on the card are never moved or deleted.")
                     .foregroundStyle(.secondary)
 
-                Text("Source — card or volume").font(.headline)
-                if state.importSources.isEmpty {
-                    Text("No volumes detected. Insert a card or SSD, then refresh.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(state.importSources) { source in
-                        Button { state.selectedImportSourceRoot = source.id } label: {
-                            HStack(spacing: 10) {
-                                Image(systemName: source.isCardLike ? "sdcard" : (source.candidate.filesystemType == "internal" ? "internaldrive" : "externaldrive"))
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(spacing: 6) {
-                                        Text(source.candidate.name).fontWeight(.medium)
-                                        if source.isCardLike {
-                                            Text("CARD").font(.caption2.bold())
-                                                .padding(.horizontal, 5).padding(.vertical, 1)
-                                                .background(Color.accentColor.opacity(0.2), in: RoundedRectangle(cornerRadius: 4))
+                HStack(alignment: .top, spacing: 16) {
+                    panel(title: "1 · Source — card or folder") {
+                        if state.importSources.isEmpty {
+                            Text("No volumes detected. Insert a card or SSD, then refresh — or choose any folder.")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(state.importSources) { source in
+                                Button { state.selectedImportSourceRoot = source.id } label: {
+                                    HStack(spacing: 10) {
+                                        Image(systemName: source.isCardLike ? "sdcard" : (source.candidate.filesystemType == "internal" ? "internaldrive" : "externaldrive"))
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            HStack(spacing: 6) {
+                                                Text(source.candidate.name).fontWeight(.medium)
+                                                if source.isCardLike {
+                                                    Text("CARD").font(.caption2.bold())
+                                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                                        .background(Color.accentColor.opacity(0.2), in: RoundedRectangle(cornerRadius: 4))
+                                                }
+                                            }
+                                            Text(source.candidate.rootPath).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            Text(sourceDetail(source)).font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if state.selectedImportSourceRoot == source.id {
+                                            Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
                                         }
                                     }
-                                    Text(source.candidate.rootPath).font(.caption).foregroundStyle(.secondary)
-                                    Text(sourceDetail(source)).font(.caption).foregroundStyle(.secondary)
+                                    .padding(8)
+                                    .background(state.selectedImportSourceRoot == source.id ? Color.accentColor.opacity(0.12) : Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                                 }
-                                Spacer()
-                                if state.selectedImportSourceRoot == source.id {
-                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
-                                }
-                            }
-                            .padding(8)
-                            .background(state.selectedImportSourceRoot == source.id ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                HStack(spacing: 10) {
-                    Button("Custom Folder…") { state.chooseImportSourceFolder() }
-                    Button("Refresh Volumes") { state.refreshImportSources() }
-                    Button("Refresh Volume Status") { Task { await state.refreshMountedVolumes() } }
-                }
-
-                Text("Destination").font(.headline)
-                Picker("Mode", selection: $state.importMode) {
-                    ForEach(ImportMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented).frame(maxWidth: 420)
-                if state.importMode == .copyToLibrary {
-                    HStack(spacing: 10) {
-                        TextField("Destination folder (SSD or any folder)", text: $state.importDestinationPath)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: 520)
-                        Button("Choose…") { state.chooseImportDestination() }
-                        if !state.importDestinationHistory.isEmpty {
-                            Menu("Recent") {
-                                ForEach(state.importDestinationHistory, id: \.self) { path in
-                                    Button(path) { state.importDestinationPath = path }
-                                }
+                                .buttonStyle(.plain)
                             }
                         }
-                    }
-                    Picker("Organize into", selection: $state.importOrganizeKind) {
-                        ForEach(ImportOrganizeKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented).frame(maxWidth: 560)
-                    if state.importOrganizeKind == .subfolder {
-                        TextField("Subfolder name", text: $state.importSubfolderName)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(maxWidth: 320)
-                    }
-                    Text("The last destination is remembered for next time.")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else {
-                    Text("Add in Place indexes the selected files where they already are. No destination folder is needed.")
-                        .foregroundStyle(.secondary)
-                }
-                Toggle("Open Cull after import", isOn: $state.goToCullAfterImport)
-
-                Button("Review Photos in Browse…") { state.beginImportReview() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(state.isBusy || state.selectedImportSourceRoot == nil || (state.importMode == .copyToLibrary && state.importDestinationPath.isEmpty))
-                Text("Review uses embedded previews only — RAW files are not full-decoded while you select.")
-                    .font(.caption).foregroundStyle(.secondary)
-
-                Divider()
-                Text("Volumes").font(.headline)
-                if state.volumes.isEmpty {
-                    Text("No volumes registered yet. Scanning a folder registers its volume automatically.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(state.volumes) { volume in
                         HStack(spacing: 10) {
-                            Image(systemName: "externaldrive")
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(volume.userLabel ?? volume.name).fontWeight(.medium)
-                                Text(volume.rootPath ?? "—")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text("\(byteString(volume.totalBytes)) total · \(byteString(volume.freeBytes)) free")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            let online = volume.rootPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
-                            Text(online ? "Mounted" : "Offline")
-                                .font(.caption.bold())
-                                .foregroundStyle(online ? Color.green : Color.orange)
+                            Button("Custom Folder…") { state.chooseImportSourceFolder() }
+                            Button("Refresh Volumes") { state.refreshImportSources() }
+                            Button("Volume Status") { Task { await state.refreshMountedVolumes() } }
                         }
-                        .padding(8)
-                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        .controlSize(.small)
                     }
-                }
+                    .frame(minWidth: 250, maxWidth: .infinity)
 
-                Divider()
-                Text("Relink offline photos").font(.headline)
-                Text("If a volume was renamed, moved or replaced, PHOTO scores candidate files by evidence (identity, path, size, timestamps, fingerprints). Nothing relinks automatically below the safety thresholds — you confirm each one.")
-                    .foregroundStyle(.secondary)
-                Button("Find Relink Candidates…") { state.findRelinkCandidates() }
-                    .buttonStyle(.bordered)
-
-                ForEach(state.relinkCandidates) { candidate in
-                    HStack(spacing: 10) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(state.assets.first { $0.id == candidate.assetID }?.filename ?? "Unknown photo")
-                                .fontWeight(.medium)
-                            Text(candidate.candidatePath)
-                                .font(.caption)
+                    panel(title: "2 · Destination") {
+                        Picker("Mode", selection: $state.importMode) {
+                            ForEach(ImportMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        if state.importMode == .copyToLibrary {
+                            HStack(spacing: 10) {
+                                TextField("Destination folder (SSD or any folder)", text: $state.importDestinationPath)
+                                    .textFieldStyle(.roundedBorder)
+                                Button("Choose…") { state.chooseImportDestination() }
+                                    .controlSize(.small)
+                                if !state.importDestinationHistory.isEmpty {
+                                    Menu("Recent") {
+                                        ForEach(state.importDestinationHistory, id: \.self) { path in
+                                            Button(path) { state.importDestinationPath = path }
+                                        }
+                                    }
+                                    .controlSize(.small)
+                                }
+                            }
+                            Text("Organize imported copies into:")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Picker("Organize into", selection: $state.importOrganizeKind) {
+                                ForEach(ImportOrganizeKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            if state.importOrganizeKind == .subfolder {
+                                TextField("Subfolder name", text: $state.importSubfolderName)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+                            Text("The last destination is remembered for next time.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            Text("Add in Place indexes the selected files where they already are. No destination folder is needed, and nothing is copied.")
                                 .foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        Text("\(candidate.score)")
-                            .font(.headline.monospaced())
-                        Text(scoreLabel(candidate.score))
-                            .font(.caption.bold())
-                            .foregroundStyle(scoreColor(candidate.score))
-                        Button("Apply") { state.applyRelink(candidate) }
-                            .disabled(candidate.score < 60)
+                        Toggle("Open Cull after import", isOn: $state.goToCullAfterImport)
                     }
-                    .padding(8)
-                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .frame(minWidth: 290, maxWidth: .infinity)
+
+                    panel(title: "3 · Review & import") {
+                        LabeledContent("Source", value: selectedSource?.candidate.name ?? "Not chosen")
+                        if let selectedSource {
+                            Text(selectedSource.candidate.rootPath)
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        }
+                        LabeledContent("Destination", value: state.importMode == .copyToLibrary
+                            ? (state.importDestinationPath.isEmpty ? "Not chosen" : URL(fileURLWithPath: state.importDestinationPath).lastPathComponent)
+                            : "In place")
+                        Text("Review shows embedded previews only — RAW files are not full-decoded while you select. Check the photos, then copy.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Button("Review Photos…") { state.beginImportReview() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.large)
+                            .disabled(state.isBusy || state.selectedImportSourceRoot == nil || (state.importMode == .copyToLibrary && state.importDestinationPath.isEmpty))
+                    }
+                    .frame(minWidth: 230, maxWidth: .infinity)
+                }
+
+                DisclosureGroup(isExpanded: $showMaintenance) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Volumes").font(.headline)
+                        if state.volumes.isEmpty {
+                            Text("No volumes registered yet. Scanning a folder registers its volume automatically.")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            ForEach(state.volumes) { volume in
+                                HStack(spacing: 10) {
+                                    Image(systemName: "externaldrive")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(volume.userLabel ?? volume.name).fontWeight(.medium)
+                                        Text(volume.rootPath ?? "—")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Text("\(byteString(volume.totalBytes)) total · \(byteString(volume.freeBytes)) free")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    let online = volume.rootPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
+                                    Text(online ? "Mounted" : "Offline")
+                                        .font(.caption.bold())
+                                        .foregroundStyle(online ? Color.green : Color.orange)
+                                }
+                                .padding(8)
+                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+
+                        Divider()
+                        Text("Relink offline photos").font(.headline)
+                        Text("If a volume was renamed, moved or replaced, PHOTO scores candidate files by evidence (identity, path, size, timestamps, fingerprints). Nothing relinks automatically below the safety thresholds — you confirm each one.")
+                            .foregroundStyle(.secondary)
+                        Button("Find Relink Candidates…") { state.findRelinkCandidates() }
+                            .buttonStyle(.bordered)
+
+                        ForEach(state.relinkCandidates) { candidate in
+                            HStack(spacing: 10) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(state.assets.first { $0.id == candidate.assetID }?.filename ?? "Unknown photo")
+                                        .fontWeight(.medium)
+                                    Text(candidate.candidatePath)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Text("\(candidate.score)")
+                                    .font(.headline.monospaced())
+                                Text(scoreLabel(candidate.score))
+                                    .font(.caption.bold())
+                                    .foregroundStyle(scoreColor(candidate.score))
+                                Button("Apply") { state.applyRelink(candidate) }
+                                    .disabled(candidate.score < 60)
+                            }
+                            .padding(8)
+                            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                    .padding(.top, 8)
+                } label: {
+                    Text("Library volumes & relink (maintenance)").font(.headline)
                 }
             }
             .padding(16)
-            .frame(maxWidth: 760, alignment: .leading)
+            .frame(maxWidth: 1100, alignment: .leading)
         }
+        .onAppear { state.refreshImportSources() }
+    }
+
+    private func panel<Content: View>(title: String, @ViewBuilder content: @escaping () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title).font(.headline)
+            content()
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func scoreLabel(_ score: Int) -> String {
@@ -935,11 +1025,19 @@ private struct RefineSectionView: View {
                     Button("Fit") { state.resetRefineZoom() }
                 }
                 if let cgImage = state.refineCGImage {
-                    Image(nsImage: NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)))
-                        .resizable()
-                        .scaledToFit()
-                        .scaleEffect(state.refineZoomScale)
-                        .cornerRadius(8)
+                    GeometryReader { proxy in
+                        let imageSize = fittedRefineSize(cgImage: cgImage, in: proxy.size)
+                        ZStack {
+                            Image(nsImage: NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)))
+                                .resizable()
+                                .interpolation(.high)
+                                .frame(width: imageSize.width, height: imageSize.height)
+                            if state.isCropToolActive {
+                                CropOverlayView(state: state)
+                                    .frame(width: imageSize.width, height: imageSize.height)
+                            }
+                        }
+                        .frame(width: proxy.size.width, height: proxy.size.height)
                         .overlay(alignment: .topTrailing) {
                             if state.isRefineRendering {
                                 ProgressView()
@@ -947,6 +1045,8 @@ private struct RefineSectionView: View {
                                     .padding(6)
                             }
                         }
+                    }
+                    .frame(minHeight: 340)
                 } else if let asset = state.selectedAsset, let thumb = state.largePreview(for: asset, maxPixelSize: 1600) {
                     Image(nsImage: thumb)
                         .resizable()
@@ -998,12 +1098,37 @@ private struct RefineSectionView: View {
                     slider("Colour noise reduction", value: \.colorNoiseReduction, range: 0...1, step: 0.01, format: "%.2f")
 
                     sectionTitle("Geometry")
-                    slider("Straighten", value: \.straightenDegrees, range: -15...15, step: 0.1, format: "%.1f°")
+                    HStack(spacing: 10) {
+                        Button(state.isCropToolActive ? "Done Cropping" : "Crop / Straighten") {
+                            state.setCropToolActive(!state.isCropToolActive)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        if state.adjustmentsDraft.hasGeometry {
+                            Button("Reset Geometry") {
+                                state.adjustmentsDraft.resetGeometry()
+                                state.scheduleRefineRender()
+                            }
+                        }
+                        Spacer()
+                    }
+                    if state.isCropToolActive {
+                        Text("Drag the rectangle to move it, drag a corner or edge to resize, and drag the angle handle (or the slider) to straighten. The dimmed area falls outside the crop.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    slider("Straighten", value: \.straightenDegrees, range: -45...45, step: 0.1, format: "%.1f°")
                     boundSlider("Crop width", value: cropWidthBinding, range: 0.05...1, step: 0.01, format: "%.0f%%")
                     boundSlider("Crop height", value: cropHeightBinding, range: 0.05...1, step: 0.01, format: "%.0f%%")
                         .disabled(state.adjustmentsDraft.cropLockAspect)
-                    slider("Crop centre X", value: \.cropCenterX, range: 0...1, step: 0.01, format: "%.2f")
-                    slider("Crop centre Y", value: \.cropCenterY, range: 0...1, step: 0.01, format: "%.2f")
+                    HStack(spacing: 6) {
+                        Text("Aspect:").font(.caption).foregroundStyle(.secondary)
+                        Button("Original") { applyAspectPreset(targetAspect: nil) }
+                        Button("1:1") { applyAspectPreset(targetAspect: 1) }
+                        Button("4:5") { applyAspectPreset(targetAspect: 4.0 / 5.0) }
+                        Button("3:2") { applyAspectPreset(targetAspect: 3.0 / 2.0) }
+                        Button("16:9") { applyAspectPreset(targetAspect: 16.0 / 9.0) }
+                    }
+                    .controlSize(.small)
                     Toggle("Lock crop to camera aspect", isOn: cropLockBinding)
                         .help("Keeps the crop at the original frame aspect ratio. Unlock to crop width and height independently.")
 
@@ -1081,13 +1206,17 @@ private struct RefineSectionView: View {
     /// from the width and the current frame aspect; rendering enforces
     /// the same lock against the true frame, so the stored values and
     /// the effective values cannot diverge silently.
+    /// Stored crop width/height are fractions of the straightened
+    /// canvas. With the lock on, the other dimension follows from the
+    /// effective rect (canvas aspect → camera aspect), so the stored
+    /// values always match what renders.
     private var cropWidthBinding: Binding<Double> {
         Binding(
             get: { state.adjustmentsDraft.cropWidth },
             set: { newValue in
                 state.adjustmentsDraft.cropWidth = newValue
                 if state.adjustmentsDraft.cropLockAspect {
-                    state.adjustmentsDraft.cropHeight = Self.clampedCrop(newValue / state.refineFrameAspect)
+                    state.adjustmentsDraft.cropHeight = effectiveCropRect().height
                 }
             }
         )
@@ -1099,7 +1228,7 @@ private struct RefineSectionView: View {
             set: { newValue in
                 state.adjustmentsDraft.cropHeight = newValue
                 if state.adjustmentsDraft.cropLockAspect {
-                    state.adjustmentsDraft.cropWidth = Self.clampedCrop(newValue * state.refineFrameAspect)
+                    state.adjustmentsDraft.cropWidth = effectiveCropRect().width
                 }
             }
         )
@@ -1111,16 +1240,300 @@ private struct RefineSectionView: View {
             set: { newValue in
                 state.adjustmentsDraft.cropLockAspect = newValue
                 if newValue {
-                    state.adjustmentsDraft.cropHeight = Self.clampedCrop(
-                        state.adjustmentsDraft.cropWidth / state.refineFrameAspect
-                    )
+                    let rect = effectiveCropRect()
+                    state.adjustmentsDraft.cropWidth = rect.width
+                    state.adjustmentsDraft.cropHeight = rect.height
                 }
             }
         )
     }
 
-    private static func clampedCrop(_ value: Double) -> Double {
-        min(1, max(0.05, value))
+    private func effectiveCropRect() -> (x: Double, y: Double, width: Double, height: Double) {
+        state.adjustmentsDraft.normalizedCropRect(
+            canvasAspect: state.refineCanvasAspect,
+            targetAspect: state.refineSourceAspect
+        )
+    }
+
+    /// Fitted preview size (with the toolbar zoom applied), shared by
+    /// the image and the crop overlay so they always align.
+    private func fittedRefineSize(cgImage: CGImage, in container: CGSize) -> CGSize {
+        guard cgImage.width > 0, cgImage.height > 0, container.width > 0, container.height > 0 else {
+            return container
+        }
+        let fitScale = min(container.width / CGFloat(cgImage.width), container.height / CGFloat(cgImage.height))
+        let scale = fitScale * CGFloat(state.refineZoomScale)
+        return CGSize(width: CGFloat(cgImage.width) * scale, height: CGFloat(cgImage.height) * scale)
+    }
+
+    /// Aspect presets: the largest centred rectangle of the target
+    /// pixel aspect inside the straightened canvas. `nil` = Original
+    /// (camera aspect, lock restored). Manual rects are unlocked so
+    /// the preset survives later width/height edits.
+    private func applyAspectPreset(targetAspect: Double?) {
+        var adjustments = state.adjustmentsDraft
+        if let targetAspect {
+            let canvasAspect = state.refineCanvasAspect
+            if targetAspect > canvasAspect {
+                adjustments.cropWidth = 1
+                adjustments.cropHeight = canvasAspect / targetAspect
+            } else {
+                adjustments.cropHeight = 1
+                adjustments.cropWidth = targetAspect / canvasAspect
+            }
+            adjustments.cropLockAspect = false
+        } else {
+            adjustments.cropWidth = 1
+            adjustments.cropHeight = 1
+            adjustments.cropLockAspect = true
+        }
+        adjustments.cropCenterX = 0.5
+        adjustments.cropCenterY = 0.5
+        state.adjustmentsDraft = adjustments
+    }
+}
+
+/// Interactive crop rectangle over the Refine preview, shown only
+/// while the crop tool is active (the preview then renders
+/// straightened-but-uncropped). Drag inside to move, drag a
+/// corner/edge handle to resize, drag the angle handle to straighten.
+/// All edits write the normalized adjustments record; the aspect lock
+/// targets the camera frame aspect against the straightened canvas.
+private struct CropOverlayView: View {
+    @ObservedObject var state: AppState
+    @State private var dragMode: Mode?
+    @State private var dragStart: Snapshot?
+    @State private var straightenStart: Double?
+
+    private enum Mode {
+        case move, topLeft, top, topRight, left, right, bottomLeft, bottom, bottomRight
+    }
+
+    private struct Snapshot {
+        var x: Double
+        var y: Double
+        var width: Double
+        var height: Double
+        var startX: Double
+        var startY: Double
+    }
+
+    private struct HandlePosition: Identifiable {
+        var id: String
+        var point: CGPoint
+    }
+
+    private var effectiveRect: (x: Double, y: Double, width: Double, height: Double) {
+        state.adjustmentsDraft.normalizedCropRect(
+            canvasAspect: state.refineCanvasAspect,
+            targetAspect: state.refineSourceAspect
+        )
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            let rect = effectiveRect
+            let crop = CGRect(
+                x: rect.x * Double(size.width),
+                y: rect.y * Double(size.height),
+                width: rect.width * Double(size.width),
+                height: rect.height * Double(size.height)
+            )
+            ZStack(alignment: .topLeading) {
+                // Dimmed outside-the-crop area (four strips).
+                Color.black.opacity(0.5)
+                    .frame(width: size.width, height: max(0, crop.minY))
+                Color.black.opacity(0.5)
+                    .frame(width: size.width, height: max(0, size.height - crop.maxY))
+                    .offset(y: crop.maxY)
+                Color.black.opacity(0.5)
+                    .frame(width: max(0, crop.minX), height: crop.height)
+                    .offset(y: crop.minY)
+                Color.black.opacity(0.5)
+                    .frame(width: max(0, size.width - crop.maxX), height: crop.height)
+                    .offset(x: crop.maxX, y: crop.minY)
+
+                // Rule-of-thirds grid.
+                ForEach([1.0 / 3, 2.0 / 3], id: \.self) { fraction in
+                    Rectangle()
+                        .fill(Color.white.opacity(0.45))
+                        .frame(width: 1, height: crop.height)
+                        .offset(x: crop.minX + crop.width * CGFloat(fraction), y: crop.minY)
+                    Rectangle()
+                        .fill(Color.white.opacity(0.45))
+                        .frame(width: crop.width, height: 1)
+                        .offset(x: crop.minX, y: crop.minY + crop.height * CGFloat(fraction))
+                }
+
+                Rectangle()
+                    .stroke(Color.white, lineWidth: 1.5)
+                    .frame(width: crop.width, height: crop.height)
+                    .offset(x: crop.minX, y: crop.minY)
+
+                ForEach(handlePositions(in: crop)) { handle in
+                    Rectangle()
+                        .fill(Color.white)
+                        .overlay(Rectangle().stroke(Color.black.opacity(0.6), lineWidth: 1))
+                        .frame(width: 11, height: 11)
+                        .offset(x: handle.point.x - 5.5, y: handle.point.y - 5.5)
+                }
+
+                // Straighten handle: horizontal drag rotates.
+                Image(systemName: "angle")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 26, height: 26)
+                    .background(Color.black.opacity(0.6), in: Circle())
+                    .overlay(Circle().stroke(Color.white.opacity(0.8), lineWidth: 1))
+                    .position(x: crop.midX, y: min(crop.maxY + 22, size.height - 15))
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { value in
+                                if straightenStart == nil {
+                                    straightenStart = state.adjustmentsDraft.straightenDegrees
+                                }
+                                let start = straightenStart ?? 0
+                                let degrees = start + Double(value.translation.width) * 0.05
+                                state.adjustmentsDraft.straightenDegrees = min(45, max(-45, degrees))
+                            }
+                            .onEnded { _ in straightenStart = nil }
+                    )
+                    .help("Drag to straighten")
+            }
+            .frame(width: size.width, height: size.height)
+            .contentShape(Rectangle())
+            .gesture(cropDragGesture(in: size, crop: crop))
+        }
+    }
+
+    private func handlePositions(in crop: CGRect) -> [HandlePosition] {
+        [
+            HandlePosition(id: "tl", point: CGPoint(x: crop.minX, y: crop.minY)),
+            HandlePosition(id: "t", point: CGPoint(x: crop.midX, y: crop.minY)),
+            HandlePosition(id: "tr", point: CGPoint(x: crop.maxX, y: crop.minY)),
+            HandlePosition(id: "l", point: CGPoint(x: crop.minX, y: crop.midY)),
+            HandlePosition(id: "r", point: CGPoint(x: crop.maxX, y: crop.midY)),
+            HandlePosition(id: "bl", point: CGPoint(x: crop.minX, y: crop.maxY)),
+            HandlePosition(id: "b", point: CGPoint(x: crop.midX, y: crop.maxY)),
+            HandlePosition(id: "br", point: CGPoint(x: crop.maxX, y: crop.maxY)),
+        ]
+    }
+
+    private func mode(for point: CGPoint, crop: CGRect) -> Mode {
+        let tolerance: CGFloat = 18
+        func near(_ x: CGFloat, _ y: CGFloat) -> Bool {
+            abs(point.x - x) <= tolerance && abs(point.y - y) <= tolerance
+        }
+        if near(crop.minX, crop.minY) { return .topLeft }
+        if near(crop.maxX, crop.minY) { return .topRight }
+        if near(crop.minX, crop.maxY) { return .bottomLeft }
+        if near(crop.maxX, crop.maxY) { return .bottomRight }
+        if abs(point.y - crop.minY) <= tolerance, point.x >= crop.minX - tolerance, point.x <= crop.maxX + tolerance { return .top }
+        if abs(point.y - crop.maxY) <= tolerance, point.x >= crop.minX - tolerance, point.x <= crop.maxX + tolerance { return .bottom }
+        if abs(point.x - crop.minX) <= tolerance, point.y >= crop.minY - tolerance, point.y <= crop.maxY + tolerance { return .left }
+        if abs(point.x - crop.maxX) <= tolerance, point.y >= crop.minY - tolerance, point.y <= crop.maxY + tolerance { return .right }
+        return .move
+    }
+
+    private func cropDragGesture(in size: CGSize, crop: CGRect) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                let location = CGPoint(
+                    x: min(max(value.location.x, 0), size.width),
+                    y: min(max(value.location.y, 0), size.height)
+                )
+                if dragMode == nil {
+                    dragMode = mode(for: value.startLocation, crop: crop)
+                    let rect = effectiveRect
+                    dragStart = Snapshot(
+                        x: rect.x, y: rect.y, width: rect.width, height: rect.height,
+                        startX: Double(value.startLocation.x / size.width),
+                        startY: Double(value.startLocation.y / size.height)
+                    )
+                }
+                guard let mode = dragMode, let start = dragStart else { return }
+                let nx = Double(location.x / size.width)
+                let ny = Double(location.y / size.height)
+                if mode == .move {
+                    let centerX = min(max(start.x + start.width / 2 + (nx - start.startX), start.width / 2), 1 - start.width / 2)
+                    let centerY = min(max(start.y + start.height / 2 + (ny - start.startY), start.height / 2), 1 - start.height / 2)
+                    state.adjustmentsDraft.cropCenterX = centerX
+                    state.adjustmentsDraft.cropCenterY = centerY
+                    return
+                }
+                applyResize(mode: mode, start: start, nx: nx, ny: ny)
+            }
+            .onEnded { _ in
+                dragMode = nil
+                dragStart = nil
+            }
+    }
+
+    private func applyResize(mode: Mode, start: Snapshot, nx: Double, ny: Double) {
+        var left = start.x
+        var top = start.y
+        var right = start.x + start.width
+        var bottom = start.y + start.height
+
+        let movesLeft = mode == .topLeft || mode == .left || mode == .bottomLeft
+        let movesRight = mode == .topRight || mode == .right || mode == .bottomRight
+        let movesTop = mode == .topLeft || mode == .top || mode == .topRight
+        let movesBottom = mode == .bottomLeft || mode == .bottom || mode == .bottomRight
+
+        if movesLeft { left = nx }
+        if movesRight { right = nx }
+        if movesTop { top = ny }
+        if movesBottom { bottom = ny }
+
+        var width = right - left
+        var height = bottom - top
+
+        if state.adjustmentsDraft.cropLockAspect {
+            // Pixel aspect target/source ⇒ width/height fraction ratio.
+            let ratio = state.refineSourceAspect / max(state.refineCanvasAspect, 0.01)
+            if mode == .top || mode == .bottom {
+                width = height * ratio
+            } else if mode == .left || mode == .right {
+                height = width / ratio
+            } else if abs(width - start.width) >= abs(height - start.height) {
+                height = width / ratio
+            } else {
+                width = height * ratio
+            }
+            if movesLeft { left = right - width }
+            if movesRight { right = left + width }
+            if movesTop { top = bottom - height }
+            if movesBottom { bottom = top + height }
+        }
+
+        if width < 0.05 {
+            width = 0.05
+            if state.adjustmentsDraft.cropLockAspect {
+                height = width / (state.refineSourceAspect / max(state.refineCanvasAspect, 0.01))
+            }
+            if movesLeft { left = right - width }
+            if movesRight { right = left + width }
+        }
+        if height < 0.05 {
+            height = 0.05
+            if state.adjustmentsDraft.cropLockAspect {
+                width = height * (state.refineSourceAspect / max(state.refineCanvasAspect, 0.01))
+            }
+            if movesTop { top = bottom - height }
+            if movesBottom { bottom = top + height }
+        }
+
+        // Keep the rectangle inside the canvas by shifting.
+        if left < 0 { right -= left; left = 0 }
+        if top < 0 { bottom -= top; top = 0 }
+        if right > 1 { left -= right - 1; right = 1 }
+        if bottom > 1 { top -= bottom - 1; bottom = 1 }
+
+        state.adjustmentsDraft.cropWidth = min(1, max(0.05, right - left))
+        state.adjustmentsDraft.cropHeight = min(1, max(0.05, bottom - top))
+        state.adjustmentsDraft.cropCenterX = (left + right) / 2
+        state.adjustmentsDraft.cropCenterY = (top + bottom) / 2
     }
 }
 
@@ -1244,6 +1657,9 @@ private struct ExportSectionView: View {
     }
 
     private func presetSummary(_ preset: ExportPreset) -> String {
+        if preset.isFullSizeJPEG100 {
+            return "\(preset.name) · full size · JPEG 100%"
+        }
         var parts = [preset.name]
         if let maxBytes = preset.maxBytes {
             parts.append("≤ \(byteString(maxBytes))")
@@ -1251,6 +1667,8 @@ private struct ExportSectionView: View {
         parts.append("quality floor \(Int((preset.qualityFloor * 100).rounded()))%")
         if let maxDimension = preset.maxDimension {
             parts.append("max \(maxDimension)px")
+        } else {
+            parts.append("full size")
         }
         return parts.joined(separator: " · ")
     }
@@ -1265,40 +1683,95 @@ private struct ImportReviewView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("Import Review — \(state.importSourceLabel)").font(.headline)
-                    Spacer()
-                    Button("Exit Review") { state.exitImportReview() }
-                }
-                Picker("Photos", selection: $state.importFileTypeFilter) {
-                    ForEach(ImportFileTypeFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented).frame(maxWidth: 420)
-                HStack(spacing: 8) {
-                    Button("Select All Shown") { state.selectAllImportCandidates() }
-                    Button("Select None") { state.deselectAllImportCandidates() }
-                    Button("Deselect Already Imported") { state.deselectAlreadyImported() }
-                    Spacer()
-                    Text("\(state.importSelectedIDs.count) of \(state.importCandidates.count) selected · \(byteString(state.importSelectedBytes))")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            .padding(12)
-            Divider()
-            ScrollView {
-                if state.importFilteredCandidates.isEmpty {
-                    Text("No photos match this filter on \(state.importSourceLabel).")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, minHeight: 200)
-                } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 14) {
-                        ForEach(state.importFilteredCandidates) { candidate in
-                            ImportCandidateCell(state: state, candidate: candidate, isSelected: state.importSelectedIDs.contains(candidate.id))
+            HSplitView {
+                VStack(spacing: 0) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Import — review \(state.importSourceLabel)").font(.headline)
+                            Spacer()
+                            Button("Exit Review") { state.exitImportReview() }
+                        }
+                        Picker("Photos", selection: $state.importFileTypeFilter) {
+                            ForEach(ImportFileTypeFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented).frame(maxWidth: 420)
+                        HStack(spacing: 8) {
+                            Button("Select All Shown") { state.selectAllImportCandidates() }
+                            Button("Select None") { state.deselectAllImportCandidates() }
+                            Button("Deselect Already Imported") { state.deselectAlreadyImported() }
+                            Spacer()
+                            Text("\(state.importSelectedIDs.count) of \(state.importCandidates.count) selected · \(byteString(state.importSelectedBytes))")
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                     }
                     .padding(12)
+                    Divider()
+                    ScrollView {
+                        if state.importFilteredCandidates.isEmpty {
+                            Text("No photos match this filter on \(state.importSourceLabel).")
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, minHeight: 200)
+                        } else {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 14) {
+                                ForEach(state.importFilteredCandidates) { candidate in
+                                    ImportCandidateCell(state: state, candidate: candidate, isSelected: state.importSelectedIDs.contains(candidate.id))
+                                }
+                            }
+                            .padding(12)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .frame(minWidth: 380, maxWidth: .infinity, maxHeight: .infinity)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Destination").font(.headline)
+                        Picker("Mode", selection: $state.importMode) {
+                            ForEach(ImportMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        if state.importMode == .copyToLibrary {
+                            HStack(spacing: 8) {
+                                TextField("Destination folder", text: $state.importDestinationPath)
+                                    .textFieldStyle(.roundedBorder)
+                                Button("Choose…") { state.chooseImportDestination() }
+                                    .controlSize(.small)
+                            }
+                            if !state.importDestinationHistory.isEmpty {
+                                Menu("Recent destinations") {
+                                    ForEach(state.importDestinationHistory, id: \.self) { path in
+                                        Button(path) { state.importDestinationPath = path }
+                                    }
+                                }
+                                .controlSize(.small)
+                            }
+                            Text("Organize into:").font(.caption).foregroundStyle(.secondary)
+                            Picker("Organize into", selection: $state.importOrganizeKind) {
+                                ForEach(ImportOrganizeKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                            }
+                            .pickerStyle(.segmented)
+                            .labelsHidden()
+                            if state.importOrganizeKind == .subfolder {
+                                TextField("Subfolder name", text: $state.importSubfolderName)
+                                    .textFieldStyle(.roundedBorder)
+                            }
+                        } else {
+                            Text("Add in Place — files stay where they are; only catalog references are added.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Toggle("Open Cull after import", isOn: $state.goToCullAfterImport)
+                        Divider()
+                        LabeledContent("Selected", value: "\(state.importSelectedIDs.count) photo(s)")
+                        LabeledContent("Selected size", value: byteString(state.importSelectedBytes))
+                        LabeledContent("Already imported", value: "\(state.importCandidates.filter { $0.alreadyImported }.count)")
+                        Text("Copies are SHA-256 verified after writing. Originals are never modified, moved or deleted.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .padding(14)
+                }
+                .frame(minWidth: 250, idealWidth: 290, maxWidth: 340, maxHeight: .infinity)
             }
             Divider()
             HStack(spacing: 12) {

@@ -37,6 +37,42 @@ public enum AssetKind: String, Codable, Sendable, CaseIterable {
     public var isRaw: Bool { self == .raw || self == .dng }
 }
 
+/// How the loupe fits an image into its viewport. `fit` shows the whole
+/// frame, `actual` renders image pixels 1:1 (100%), `fill` covers the
+/// viewport (cropping the overflow). A manual multiplier rides on top of
+/// the mode's base scale in AppState.
+public enum LoupeZoomMode: String, Codable, Sendable, CaseIterable {
+    case fit
+    case actual
+    case fill
+
+    public var title: String {
+        switch self {
+        case .fit: return "Fit"
+        case .actual: return "100%"
+        case .fill: return "Fill"
+        }
+    }
+
+    /// Scale from image pixels to viewport points for this mode.
+    public func baseScale(imageWidth: Double, imageHeight: Double, containerWidth: Double, containerHeight: Double) -> Double {
+        guard imageWidth > 0, imageHeight > 0, containerWidth > 0, containerHeight > 0 else { return 1 }
+        switch self {
+        case .fit:
+            return min(containerWidth / imageWidth, containerHeight / imageHeight)
+        case .actual:
+            return 1
+        case .fill:
+            return max(containerWidth / imageWidth, containerHeight / imageHeight)
+        }
+    }
+
+    public func displaySize(imageWidth: Double, imageHeight: Double, containerWidth: Double, containerHeight: Double, manualScale: Double) -> CGSize {
+        let scale = baseScale(imageWidth: imageWidth, imageHeight: imageHeight, containerWidth: containerWidth, containerHeight: containerHeight) * max(0.05, manualScale)
+        return CGSize(width: imageWidth * scale, height: imageHeight * scale)
+    }
+}
+
 public enum ImageFlag: String, Codable, Sendable, CaseIterable {
     case pick
     case reject
@@ -471,7 +507,7 @@ public struct Adjustments: Codable, Equatable, Sendable {
     // Geometry — normalized units. The crop rectangle is expressed in
     // the *straightened* frame, origin top-left, so it stays meaningful
     // regardless of pixel dimensions or EXIF orientation.
-    /// −15…15 degrees; positive straightens clockwise (Lightroom convention).
+    /// −45…45 degrees; positive straightens clockwise (Lightroom convention).
     public var straightenDegrees: Double = 0
     /// Crop width as a fraction of the frame width (0.05…1).
     public var cropWidth: Double = 1
@@ -535,21 +571,52 @@ public struct Adjustments: Codable, Equatable, Sendable {
             || cropCenterX != 0.5 || cropCenterY != 0.5
     }
 
+    /// True when no crop has been chosen (the whole frame). Straightening
+    /// alone must never crop: with width/height both 1 the aspect lock
+    /// has nothing to enforce, and the rotated frame's bounding box is
+    /// the output.
+    public var isFullCrop: Bool {
+        cropWidth >= 1 && cropHeight >= 1
+    }
+
+    /// Clears straighten and crop (the Geometry panel's Reset).
+    public mutating func resetGeometry() {
+        straightenDegrees = 0
+        cropWidth = 1
+        cropHeight = 1
+        cropCenterX = 0.5
+        cropCenterY = 0.5
+    }
+
     /// The effective crop rectangle in normalized frame coordinates
     /// (origin top-left), clamped inside the frame. `frameAspect` is
-    /// width/height of the straightened frame; when `cropLockAspect`
-    /// is true the rectangle's aspect is forced to match it.
+    /// width/height of the frame the fractions apply to; when
+    /// `cropLockAspect` is true the rectangle's pixel aspect is forced
+    /// to match that frame.
     public func normalizedCropRect(frameAspect: Double) -> (x: Double, y: Double, width: Double, height: Double) {
+        normalizedCropRect(canvasAspect: frameAspect, targetAspect: frameAspect)
+    }
+
+    /// Crop rectangle as fractions of a *canvas* whose pixel aspect may
+    /// differ from the desired output aspect — after straightening, the
+    /// canvas is the rotated frame's bounding box while the lock still
+    /// targets the camera frame's aspect. A full-frame crop (width and
+    /// height both 1) stays full regardless of the lock: straightening
+    /// alone never crops.
+    public func normalizedCropRect(canvasAspect: Double, targetAspect: Double) -> (x: Double, y: Double, width: Double, height: Double) {
         func clamped(_ value: Double, _ range: ClosedRange<Double>) -> Double {
             min(range.upperBound, max(range.lowerBound, value))
         }
         var width = clamped(cropWidth, 0.05...1)
         var height = clamped(cropHeight, 0.05...1)
-        if cropLockAspect, frameAspect > 0 {
-            height = clamped(width / frameAspect, 0.05...1)
+        if width >= 1, height >= 1 {
+            return (0, 0, 1, 1)
+        }
+        if cropLockAspect, canvasAspect > 0, targetAspect > 0 {
+            height = clamped(width * canvasAspect / targetAspect, 0.05...1)
             // Height hit a bound: re-derive width so the lock still holds.
             if height == 1 || height == 0.05 {
-                width = clamped(height * frameAspect, 0.05...1)
+                width = clamped(height * targetAspect / canvasAspect, 0.05...1)
             }
         }
         let x = clamped(cropCenterX - width / 2, 0...(1 - width))
@@ -585,7 +652,14 @@ public struct ExportPreset: Identifiable, Codable, Equatable, Sendable {
         self.stripUnsharedMetadata = stripUnsharedMetadata
     }
 
+    /// True for the full-size, quality-100 JPEG delivery preset: native
+    /// dimensions, no byte cap, a single encode at quality 1.0.
+    public var isFullSizeJPEG100: Bool {
+        format.lowercased() == "jpeg" && maxBytes == nil && maxDimension == nil && qualityFloor >= 1.0
+    }
+
     public static let seedPresets: [ExportPreset] = [
+        ExportPreset(id: "full-size-jpeg-100", name: "Full size — JPEG 100%", maxBytes: nil, qualityFloor: 1.0, maxDimension: nil),
         ExportPreset(id: "agency-500kb", name: "Agency — max 500 KB", maxBytes: 500_000, maxDimension: 2560),
         ExportPreset(id: "web-1mb", name: "Web — max 1 MB", maxBytes: 1_000_000, maxDimension: 2560),
         ExportPreset(id: "archive-jpeg", name: "Archive JPEG — no size cap", maxBytes: nil, qualityFloor: 0.85, maxDimension: nil),

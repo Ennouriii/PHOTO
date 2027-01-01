@@ -78,12 +78,12 @@ library behind a benchmark gate; the app falls back cleanly if it is absent.
 
 | Section | What it does |
 |---|---|
-| 01 Import | Lightroom-style import: pick the card itself as the source, choose a destination SSD folder (remembered), review/select photos in Browse, then copy the selected ones with SHA-256 verification. Add-in-Place mode indexes files where they are. |
-| 02 Browse | Keyboard-first contact sheet of embedded previews: arrows move, Space opens a 1600 px loupe, X batches, Shift+click ranges. Search by filename/make/model. |
+| 01 Import | Lightroom-style three-step import (Source → Destination → Review): pick the card itself as the source, choose a destination SSD folder (remembered, changeable mid-review), review/select thumbnail previews, then copy with SHA-256 verification. Add-in-Place mode indexes files where they are. |
+| 02 Browse | Keyboard-first contact sheet of embedded previews: arrows move, Space opens the loupe in Fit (whole frame; double-click toggles actual 100%, ⌘0 refits), X batches, Shift+click ranges. Search by filename/make/model. |
 | 03 Cull | Instant keyboard rating (Shift+1–5, Shift+0 clears), P/R pick/reject, 2560 px loupe. Picks live in the catalog (XMP has no pick flag — same as Lightroom); stars/reject/labels round-trip through XMP. Full shortcut map under Help → Keyboard Shortcuts. |
-| 03.1 Refine | Full-decode adjustments: exposure, white balance, tone, sharpness and noise reduction, rendered by `CIRAWFilter`. Stored in the catalog per photo. |
+| 03.1 Refine | Live adjustments (White Balance → Light → Colour → Detail → Geometry) rendered by `CIRAWFilter`/Core Image at preview size while dragging and at full size on export; interactive crop/straighten overlay. Stored in the catalog per photo. |
 | 04 Metadata | Caption, headline, creator, copyright, keywords (flat + hierarchical), GPS. Unknown XMP fields and unknown colour labels from other tools are preserved verbatim. |
-| 05 Export & Delivery | Preset-driven verified JPEG export (size cap, quality floor, dimensions, filename templates), with progress and cancellation. |
+| 05 Export & Delivery | Preset-driven verified JPEG export (size caps, quality floors, dimensions, filename templates) including **Full size — JPEG 100%**; progress and cancellation. |
 | Settings | Preview-cache controls, catalog backup/integrity check, camera-body registry, RAW resource packs (ICC/DCP/JSON/XMP/TXT ≤ 50 MB, licence + subject required, SHA-256 recorded), diagnostics. |
 
 ## In development (next minor)
@@ -94,6 +94,23 @@ library behind a benchmark gate; the app falls back cleanly if it is absent.
   flags through the offline-safe queued-write path. See
   [`docs/19-v13-keyboard-workflow.md`](docs/19-v13-keyboard-workflow.md)
   for the audit, root causes and remaining Refine/IPTC phases.
+
+## What's new in 1.4
+
+- **Refine feels live.** Previews decode at preview size (scaled CIRAW /
+  ImageIO thumbnail) and cache the decode, renders are serialized behind a
+  40 ms debounce with a fast 1024 px pass + settled 1600 px pass — no more
+  full-sensor render per slider tick.
+- **Real crop tool.** Lightroom-style overlay: drag the rectangle or its
+  handles, thirds grid, angle drag handle, aspect presets
+  (Original/1:1/4:5/3:2/16:9), straighten ±45°. Straightening alone never
+  crops the frame.
+- **Loupe modes.** Fit / 100% / Fill with an honest percentage;
+  double-click toggles Fit ⇄ actual pixels at full embedded-preview
+  resolution.
+- **Clearer import** (numbered Source/Destination/Review panels, review
+  sidebar) and **Lightroom-ordered metadata** fields.
+- **Full size — JPEG 100%** export preset.
 
 ## What's new in 1.2
 
@@ -157,7 +174,7 @@ xcodebuild test -project PHOTO.xcodeproj -scheme PHOTO \
 ```
 
 CI (GitHub Actions, `macos-15` arm64) runs the Rust tests, the full Swift suite
-(53 tests), a launch screenshot smoke test, section screenshots, and DMG
+(55 tests), a launch screenshot smoke test, section screenshots, and DMG
 packaging on every push. Pushing a `v*` tag builds again and publishes a GitHub
 Release with the DMG attached.
 
@@ -168,7 +185,7 @@ Section screenshots in this README are refreshed automatically by
 
 ## Status
 
-v1.2.0 — see `docs/18-v12-import.md` (import redesign) and `docs/17-v11-status.md` (v1.1) for per-milestone evidence and the honest
+v1.4.0 — see `docs/19-v13-keyboard-workflow.md` (v1.3 roadmap + v1.4 UX addendum) and `docs/18-v12-import.md` for per-milestone evidence and the honest
 limitations carried forward (LibRaw adapter gated/deferred behind the Apple RAW
 engine, EXIF carry-over for JPEG sources, extended-XMP refusal on rewrite,
 ad-hoc signing pending Developer ID enrolment).

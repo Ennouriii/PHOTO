@@ -133,6 +133,16 @@ public enum ExportService {
         startQuality: Double = 0.90,
         encode: (Double, Double) -> Data?
     ) -> JPEGSearchOutcome? {
+        // A floor of (essentially) 100% is an exact request, not a search:
+        // encode once at quality 1.0 and full size. Compliant when there
+        // is no byte cap or the result fits it; the caller reports
+        // honestly otherwise. This backs the "Full size — JPEG 100%"
+        // delivery preset.
+        if qualityFloor >= 0.999 {
+            guard let data = encode(1.0, 1.0) else { return nil }
+            let compliant = maxBytes.map { Int64(data.count) <= $0 } ?? true
+            return JPEGSearchOutcome(data: data, quality: 1.0, scale: 1.0, compliant: compliant, smallestAchievableBytes: data.count)
+        }
         let floor = min(0.95, max(0.50, qualityFloor))
         let start = min(0.98, max(floor, startQuality))
         let floorPercent = Int((floor * 100).rounded())
