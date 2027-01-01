@@ -805,7 +805,7 @@ public actor CatalogStore {
     }
 
     public func metadata(assetID: String) throws -> PhotoMetadata? {
-        let stmt = try prepare("SELECT caption, headline, creator, copyright, gps_lat, gps_lon FROM metadata_cache WHERE asset_id=?")
+        let stmt = try prepare("SELECT caption, headline, creator, copyright, gps_lat, gps_lon, extended_json FROM metadata_cache WHERE asset_id=?")
         bindText(stmt, 1, assetID)
         guard sqlite3_step(stmt) == SQLITE_ROW else {
             sqlite3_finalize(stmt)

@@ -446,7 +446,10 @@ public struct Adjustments: Codable, Equatable, Sendable {
     // Light
     public var exposure: Double = 0
     public var contrast: Double = 1
-    /// −1…1 (Lightroom ±100 scaled). Applied with CIHighlightShadowAdjust.
+    /// −1…1 (Lightroom ±100 scaled). Negative values compress highlights
+    /// via CIHighlightShadowAdjust (whose highlight amount is
+    /// one-directional, identity at 1); positive values lift the upper
+    /// midtones via the whites/blacks tone curve.
     public var highlights: Double = 0
     /// −1…1. Applied with CIHighlightShadowAdjust.
     public var shadows: Double = 0

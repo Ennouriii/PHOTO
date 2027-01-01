@@ -43,16 +43,20 @@ public enum RefineService {
 
         guard var result = sourceImage(url: url, adjustments: adjustments) else { return nil }
 
-        // 02 Light (post-decode part): highlights/shadows recovery,
-        // then whites/blacks tone-curve endpoints.
-        if adjustments.highlights != 0 || adjustments.shadows != 0 {
+        // 02 Light (post-decode part): shadows/highlight-compression via
+        // CIHighlightShadowAdjust, then whites/blacks tone-curve endpoints.
+        // The filter's highlight amount is one-directional (identity at
+        // 1, compressing highlights toward 0; shadow amount is bipolar
+        // with identity 0), so negative UI highlights map onto it and
+        // positive highlights lift the tone curve's upper-midtone point.
+        if adjustments.highlights < 0 || adjustments.shadows != 0 {
             result = applyingFilter(name: "CIHighlightShadowAdjust", to: result, parameters: [
-                "inputHighlightAmount": adjustments.highlights,
+                "inputHighlightAmount": 1 + min(0, adjustments.highlights),
                 "inputShadowAmount": adjustments.shadows,
             ])
         }
-        if adjustments.whites != 0 || adjustments.blacks != 0 {
-            result = applyingToneCurve(forWhites: adjustments.whites, blacks: adjustments.blacks, to: result)
+        if adjustments.whites != 0 || adjustments.blacks != 0 || adjustments.highlights > 0 {
+            result = applyingToneCurve(forWhites: adjustments.whites, blacks: adjustments.blacks, highlights: adjustments.highlights, to: result)
         }
 
         // 02 Light (contrast) + 03 Colour (saturation) share CIColorControls;
@@ -164,13 +168,13 @@ public enum RefineService {
     /// the quarter point), whites compress/expand the top end (and the
     /// three-quarter point); midtones stay anchored at 0.5. All outputs
     /// are clamped to the display range CIToneCurve requires.
-    private static func applyingToneCurve(forWhites whites: Double, blacks: Double, to image: CIImage) -> CIImage {
+    private static func applyingToneCurve(forWhites whites: Double, blacks: Double, highlights: Double, to image: CIImage) -> CIImage {
         func clamp01(_ value: Double) -> Double { min(1, max(0, value)) }
         let points = [
             CIVector(x: 0, y: clamp01(blacks * 0.20)),
             CIVector(x: 0.25, y: clamp01(0.25 + blacks * 0.10)),
             CIVector(x: 0.50, y: 0.50),
-            CIVector(x: 0.75, y: clamp01(0.75 + whites * 0.10)),
+            CIVector(x: 0.75, y: clamp01(0.75 + whites * 0.10 + max(0, highlights) * 0.08)),
             CIVector(x: 1, y: clamp01(1 + whites * 0.20)),
         ]
         var parameters: [String: Any] = [:]

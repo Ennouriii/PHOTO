@@ -116,41 +116,50 @@ public enum MetadataService {
             // IPTC Photo Metadata (Core + Extension, P3 — docs/20).
             // Legacy flat fields are read first; the Extension
             // LocationShown structure fills any location still missing.
-            metadata.descriptionWriter = scalar(in: description, uri: NS.photoshop, localName: "CaptionWriter")
-            metadata.instructions = scalar(in: description, uri: NS.photoshop, localName: "Instructions")
-            metadata.creditLine = scalar(in: description, uri: NS.photoshop, localName: "Credit")
-            metadata.source = scalar(in: description, uri: NS.photoshop, localName: "Source")
-            metadata.dateCreated = scalar(in: description, uri: NS.photoshop, localName: "DateCreated")
-                ?? scalar(in: description, uri: NS.xmp, localName: "CreateDate")
-            metadata.jobID = scalar(in: description, uri: NS.iptcCore, localName: "JobID")
-                ?? scalar(in: description, uri: NS.iptcCore, localName: "JobId")
-            metadata.transmissionReference = scalar(in: description, uri: NS.photoshop, localName: "TransmissionReference")
-            metadata.creatorJobTitle = scalar(in: description, uri: NS.photoshop, localName: "AuthorsPosition")
-            metadata.intellectualGenre = scalar(in: description, uri: NS.iptcCore, localName: "IntellectualGenre")
-            metadata.city = scalar(in: description, uri: NS.photoshop, localName: "City")
-            metadata.stateProvince = scalar(in: description, uri: NS.photoshop, localName: "State")
-            metadata.country = scalar(in: description, uri: NS.photoshop, localName: "Country")
-            metadata.countryCode = scalar(in: description, uri: NS.iptcCore, localName: "CountryCode")
-            metadata.sublocation = scalar(in: description, uri: NS.iptcCore, localName: "Location")
-            metadata.sceneCodes = bagItems(in: description, uri: NS.iptcCore, localName: "Scene")
-            metadata.subjectCodes = bagItems(in: description, uri: NS.iptcCore, localName: "SubjectCode")
-            metadata.usageTerms = scalar(in: description, uri: NS.xmpRights, localName: "UsageTerms")
-            metadata.webStatement = scalar(in: description, uri: NS.xmpRights, localName: "WebStatement")
-            metadata.personsShown = bagItems(in: description, uri: NS.iptcExt, localName: "PersonInImage")
-            metadata.organisationsShown = bagItems(in: description, uri: NS.iptcExt, localName: "OrganisationInImageName")
-            metadata.modelReleaseStatus = scalar(in: description, uri: NS.iptcExt, localName: "ModelReleaseStatus")
-            metadata.propertyReleaseStatus = scalar(in: description, uri: NS.iptcExt, localName: "PropertyReleaseStatus")
-            metadata.copyrightOwners = structNames(in: description, uri: NS.plus, localName: "CopyrightOwner", fieldLocalName: "CopyrightOwnerName")
+            // Guarded assignments throughout: nested structure
+            // descriptions (CreatorContactInfo) also match
+            // descriptions(in:) and must not clobber outer fields
+            // with nil when they lack the property.
+            if let value = scalar(in: description, uri: NS.photoshop, localName: "CaptionWriter") { metadata.descriptionWriter = value }
+            if let value = scalar(in: description, uri: NS.photoshop, localName: "Instructions") { metadata.instructions = value }
+            if let value = scalar(in: description, uri: NS.photoshop, localName: "Credit") { metadata.creditLine = value }
+            if let value = scalar(in: description, uri: NS.photoshop, localName: "Source") { metadata.source = value }
+            if let value = scalar(in: description, uri: NS.photoshop, localName: "DateCreated")
+                ?? scalar(in: description, uri: NS.xmp, localName: "CreateDate") { metadata.dateCreated = value }
+            if let value = scalar(in: description, uri: NS.iptcCore, localName: "JobID")
+                ?? scalar(in: description, uri: NS.iptcCore, localName: "JobId") { metadata.jobID = value }
+            if let value = scalar(in: description, uri: NS.photoshop, localName: "TransmissionReference") { metadata.transmissionReference = value }
+            if let value = scalar(in: description, uri: NS.photoshop, localName: "AuthorsPosition") { metadata.creatorJobTitle = value }
+            if let value = scalar(in: description, uri: NS.iptcCore, localName: "IntellectualGenre") { metadata.intellectualGenre = value }
+            if let value = scalar(in: description, uri: NS.photoshop, localName: "City") { metadata.city = value }
+            if let value = scalar(in: description, uri: NS.photoshop, localName: "State") { metadata.stateProvince = value }
+            if let value = scalar(in: description, uri: NS.photoshop, localName: "Country") { metadata.country = value }
+            if let value = scalar(in: description, uri: NS.iptcCore, localName: "CountryCode") { metadata.countryCode = value }
+            if let value = scalar(in: description, uri: NS.iptcCore, localName: "Location") { metadata.sublocation = value }
+            let scenes = bagItems(in: description, uri: NS.iptcCore, localName: "Scene")
+            if !scenes.isEmpty { metadata.sceneCodes = scenes }
+            let subjects = bagItems(in: description, uri: NS.iptcCore, localName: "SubjectCode")
+            if !subjects.isEmpty { metadata.subjectCodes = subjects }
+            if let value = scalar(in: description, uri: NS.xmpRights, localName: "UsageTerms") { metadata.usageTerms = value }
+            if let value = scalar(in: description, uri: NS.xmpRights, localName: "WebStatement") { metadata.webStatement = value }
+            let persons = bagItems(in: description, uri: NS.iptcExt, localName: "PersonInImage")
+            if !persons.isEmpty { metadata.personsShown = persons }
+            let organisations = bagItems(in: description, uri: NS.iptcExt, localName: "OrganisationInImageName")
+            if !organisations.isEmpty { metadata.organisationsShown = organisations }
+            if let value = scalar(in: description, uri: NS.iptcExt, localName: "ModelReleaseStatus") { metadata.modelReleaseStatus = value }
+            if let value = scalar(in: description, uri: NS.iptcExt, localName: "PropertyReleaseStatus") { metadata.propertyReleaseStatus = value }
+            let owners = structNames(in: description, uri: NS.plus, localName: "CopyrightOwner", fieldLocalName: "CopyrightOwnerName")
+            if !owners.isEmpty { metadata.copyrightOwners = owners }
 
             let contact = structFields(in: description, uri: NS.iptcCore, localName: "CreatorContactInfo")
-            metadata.creatorEmail = contact["CiEmailWork"]
-            metadata.creatorPhone = contact["CiTelWork"]
-            metadata.creatorWebsite = contact["CiUrlWork"]
-            metadata.creatorAddress = contact["CiAdrExtadr"]
-            metadata.creatorCity = contact["CiAdrCity"]
-            metadata.creatorStateProvince = contact["CiAdrRegion"]
-            metadata.creatorCountry = contact["CiAdrCtry"]
-            metadata.creatorPostalCode = contact["CiAdrPcode"]
+            if let value = contact["CiEmailWork"] { metadata.creatorEmail = value }
+            if let value = contact["CiTelWork"] { metadata.creatorPhone = value }
+            if let value = contact["CiUrlWork"] { metadata.creatorWebsite = value }
+            if let value = contact["CiAdrExtadr"] { metadata.creatorAddress = value }
+            if let value = contact["CiAdrCity"] { metadata.creatorCity = value }
+            if let value = contact["CiAdrRegion"] { metadata.creatorStateProvince = value }
+            if let value = contact["CiAdrCtry"] { metadata.creatorCountry = value }
+            if let value = contact["CiAdrPcode"] { metadata.creatorPostalCode = value }
 
             let shown = structFields(in: description, uri: NS.iptcExt, localName: "LocationShown")
             if metadata.city == nil { metadata.city = shown["City"] }
