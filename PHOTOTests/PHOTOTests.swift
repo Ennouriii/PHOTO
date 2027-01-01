@@ -97,6 +97,12 @@ final class PHOTOTests: XCTestCase {
         try writeJPEG(url: folder.appendingPathComponent("DSC0002.jpg"), width: 64, height: 48, make: "FUJIFILM", model: "X-H2S", date: "2026:01:02 03:04:05")
         try Data("not an image".utf8).write(to: folder.appendingPathComponent("notes.txt"))
 
+        let probeURL = folder.appendingPathComponent("DSC0002.jpg")
+        let probeData = try Data(contentsOf: probeURL)
+        let probeHasMake = probeData.range(of: Data("FUJIFILM".utf8)) != nil
+        let probeProps = CGImageSourceCreateWithURL(probeURL as CFURL, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as NSDictionary }
+        XCTAssertTrue(probeHasMake && probeProps?["TIFF"] != nil, "PROBE bytes=\(probeHasMake) props=\(String(describing: probeProps)) direct=\(BrowsePipeline.readImageMetadata(url: probeURL))")
+
         let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog.sqlite3"))
         try await store.addCameraBody(CameraBodyRecord(make: "FUJIFILM", model: "X-H2S", nickname: "Body 1"))
         let summary = try await IngestService.scan(folderURL: folder, volumeRootOverride: root, store: store)
@@ -420,14 +426,16 @@ final class PHOTOTests: XCTestCase {
         let data = NSMutableData()
         let destination = CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil)!
         var properties: [String: Any] = ["LossyCompressionQuality": 0.9]
-        var tiff: [String: Any] = [:]
+        var tiff: [String: Any] = ["Orientation": 1, "XResolution": 300, "YResolution": 300, "ResolutionUnit": 2]
         if let make { tiff["Make"] = make }
         if let model { tiff["Model"] = model }
-        if !tiff.isEmpty { properties["TIFF"] = tiff }
+        if let date { tiff["DateTime"] = date }
+        properties["TIFF"] = tiff
         if let date {
             properties["Exif"] = ["DateTimeOriginal": date]
         }
         CGImageDestinationAddImageFromSource(destination, source, 0, properties as CFDictionary)
+        CGImageDestinationSetProperties(destination, properties as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         try Data(data).write(to: url)
     }
