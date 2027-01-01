@@ -1436,7 +1436,7 @@ private struct CropOverlayView: View {
         return .move
     }
 
-    private func cropDragGesture(in size: CGSize, crop: CGRect) -> DragGesture {
+    private func cropDragGesture(in size: CGSize, crop: CGRect) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 let location = CGPoint(
