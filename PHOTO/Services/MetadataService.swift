@@ -344,7 +344,7 @@ public enum MetadataService {
             throw MetadataError.message("XMP document has no rdf:RDF element")
         }
         let description = XMLElement(name: "rdf:Description", uri: NS.rdf)
-        let about = try XMLNode.attribute(withName: "rdf:about", uri: NS.rdf, stringValue: "")
+        let about = XMLNode.attribute(withName: "rdf:about", uri: NS.rdf, stringValue: "") as! XMLNode
         description.addAttribute(about)
         rdfElement.addChild(description)
         return description
@@ -415,7 +415,7 @@ public enum MetadataService {
         // Also remove the plain qualified-name form if a writer stored it oddly.
         element.removeAttribute(forName: qualifiedName)
         guard let value, !value.isEmpty else { return }
-        let attribute = try XMLNode.attribute(withName: qualifiedName, uri: uri, stringValue: value)
+        let attribute = XMLNode.attribute(withName: qualifiedName, uri: uri, stringValue: value) as! XMLNode
         element.addAttribute(attribute)
     }
 
@@ -433,7 +433,7 @@ public enum MetadataService {
         for value in cleaned {
             let item = XMLElement(name: "rdf:li", uri: NS.rdf)
             if useAlt {
-                let language = try XMLNode.attribute(withName: "xml:lang", uri: NS.xml, stringValue: "x-default")
+                let language = XMLNode.attribute(withName: "xml:lang", uri: NS.xml, stringValue: "x-default") as! XMLNode
                 item.addAttribute(language)
             }
             item.stringValue = value
