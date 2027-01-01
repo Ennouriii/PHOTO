@@ -345,12 +345,12 @@ public actor CatalogStore {
     public func registerVolume(_ candidate: VolumeCandidate) throws -> String {
         let now = ISO8601Clock.nowString()
         if let uuid = candidate.volumeUUID {
-            if let existing = try volumeID(where: "volume_uuid = ?", bind: uuid) {
+            if let existing = try volumeID(condition: "volume_uuid = ?", bind: uuid) {
                 try updateVolume(id: existing, candidate: candidate, now: now)
                 return existing
             }
         }
-        if let existing = try volumeID(where: "root_path = ?", bind: candidate.rootPath) {
+        if let existing = try volumeID(condition: "root_path = ?", bind: candidate.rootPath) {
             try updateVolume(id: existing, candidate: candidate, now: now)
             return existing
         }
@@ -375,8 +375,8 @@ public actor CatalogStore {
         return id
     }
 
-    private func volumeID(where: String, bind value: String) throws -> String? {
-        let stmt = try prepare("SELECT id FROM volumes WHERE \(where) LIMIT 1")
+    private func volumeID(condition: String, bind value: String) throws -> String? {
+        let stmt = try prepare("SELECT id FROM volumes WHERE \(condition) LIMIT 1")
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, 1, value)
         guard sqlite3_step(stmt) == SQLITE_ROW else { return nil }
@@ -526,7 +526,7 @@ public actor CatalogStore {
     @discardableResult
     public func upsertAsset(_ asset: AssetRecord) throws -> AssetRecord {
         let now = ISO8601Clock.nowString()
-        if let existing = try asset(volumeID: asset.volumeID, relativePath: asset.relativePath) {
+        if let existing = try existingAsset(volumeID: asset.volumeID, relativePath: asset.relativePath) {
             var updated = existing
             updated.folderID = asset.folderID
             updated.filename = asset.filename
@@ -606,7 +606,7 @@ public actor CatalogStore {
         return inserted
     }
 
-    private func asset(volumeID: String, relativePath: String) throws -> AssetRecord? {
+    private func existingAsset(volumeID: String, relativePath: String) throws -> AssetRecord? {
         let stmt = try prepare(assetSelectSQL + " WHERE volume_id = ? AND relative_path = ? LIMIT 1")
         defer { sqlite3_finalize(stmt) }
         bindText(stmt, 1, volumeID)
@@ -620,7 +620,7 @@ public actor CatalogStore {
         defer { sqlite3_finalize(stmt) }
         bindInt(stmt, 1, rating.map(Int64.init))
         bindText(stmt, 2, flag?.rawValue)
-        bindInt(stmt, 3, colourLabel?.rawValue)
+        bindInt(stmt, 3, colourLabel.map { Int64($0.rawValue) })
         bindText(stmt, 4, externalLabelRaw)
         bindText(stmt, 5, id)
         try stepDone(stmt)

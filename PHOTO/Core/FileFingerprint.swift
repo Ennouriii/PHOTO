@@ -31,7 +31,7 @@ public enum FileFingerprint {
         let head = try handle.read(upToCount: blockSize) ?? Data()
         var tail = Data()
         if size > Int64(blockSize) {
-            try handle.seek(toFileOffset: UInt64(size - Int64(blockSize)))
+            handle.seek(toFileOffset: UInt64(size - Int64(blockSize)))
             tail = try handle.read(upToCount: blockSize) ?? Data()
         }
         var combined = Data("\(size)|\(mtime)|".utf8)

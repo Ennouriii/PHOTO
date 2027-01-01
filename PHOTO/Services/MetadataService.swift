@@ -111,7 +111,7 @@ public enum MetadataService {
 
     public static func updatedXMPPacket(existing: Data?, metadata: PhotoMetadata) throws -> Data {
         let document = try updatedDocument(existing: existing, metadata: metadata)
-        return document.xmlData(options: [.documentAsXML])
+        return document.xmlData(options: [])
     }
 
     @discardableResult
@@ -332,7 +332,7 @@ public enum MetadataService {
 
     private static func description(in document: XMLDocument) throws -> XMLElement {
         if let existing = descriptions(in: document).first { return existing }
-        guard let root = document.rootElement else {
+        guard let root = document.rootElement() else {
             throw MetadataError.message("XMP document has no root element")
         }
         let rdfElement: XMLElement
@@ -344,7 +344,7 @@ public enum MetadataService {
             throw MetadataError.message("XMP document has no rdf:RDF element")
         }
         let description = XMLElement(name: "rdf:Description", uri: NS.rdf)
-        let about = try XMLNode.attribute(withName: "rdf:about", namespaceURI: NS.rdf, stringValue: "")
+        let about = try XMLNode.attribute(withName: "rdf:about", uri: NS.rdf, stringValue: "")
         description.addAttribute(about)
         rdfElement.addChild(description)
         return description
@@ -408,18 +408,22 @@ public enum MetadataService {
 
     private static func setAttribute(on element: XMLElement, qualifiedName: String, uri: String, localName: String, value: String?) throws {
         for attribute in element.attributes ?? [] where attribute.localName == localName && attribute.uri == uri {
-            element.removeAttribute(forName: attribute.name)
+            if let name = attribute.name {
+                element.removeAttribute(forName: name)
+            }
         }
         // Also remove the plain qualified-name form if a writer stored it oddly.
         element.removeAttribute(forName: qualifiedName)
         guard let value, !value.isEmpty else { return }
-        let attribute = try XMLNode.attribute(withName: qualifiedName, namespaceURI: uri, stringValue: value)
+        let attribute = try XMLNode.attribute(withName: qualifiedName, uri: uri, stringValue: value)
         element.addAttribute(attribute)
     }
 
     private static func setBag(on element: XMLElement, qualifiedName: String, uri: String, localName: String, values: [String], useAlt: Bool) throws {
-        for old in (element.children ?? []).compactMap({ $0 as? XMLElement }) where old.localName == localName && old.uri == uri {
-            element.removeChild(old)
+        for (index, childNode) in (element.children ?? []).enumerated().reversed() {
+            if let old = childNode as? XMLElement, old.localName == localName, old.uri == uri {
+                element.removeChild(at: index)
+            }
         }
         let cleaned = values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         guard !cleaned.isEmpty else { return }
@@ -429,7 +433,7 @@ public enum MetadataService {
         for value in cleaned {
             let item = XMLElement(name: "rdf:li", uri: NS.rdf)
             if useAlt {
-                let language = try XMLNode.attribute(withName: "xml:lang", namespaceURI: NS.xml, stringValue: "x-default")
+                let language = try XMLNode.attribute(withName: "xml:lang", uri: NS.xml, stringValue: "x-default")
                 item.addAttribute(language)
             }
             item.stringValue = value

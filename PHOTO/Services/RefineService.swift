@@ -12,8 +12,8 @@ public enum RefineService {
         let isRAW = AssetKind.fromExtension(url.pathExtension).isRaw
         if isRAW, let rawImage = rawImage(url: url, adjustments: adjustments) {
             image = rawImage
-        } else if let ciImage = CIImage(contentsOf: url, options: [.applyOrientation: true]) {
-            image = ciImage
+        } else if let ciImage = CIImage(contentsOf: url, options: nil) {
+            image = oriented(ciImage, url: url)
             if !isRAW {
                 image = applyExposureAndWhiteBalance(to: image!, adjustments: adjustments)
             }
@@ -45,6 +45,12 @@ public enum RefineService {
 
         let context = CIContext(options: nil)
         return context.createCGImage(result, from: result.extent)
+    }
+
+    private static func oriented(_ image: CIImage, url: URL) -> CIImage {
+        let orientation = BrowsePipeline.readImageMetadata(url: url).orientation ?? 1
+        guard (1...8).contains(orientation) else { return image }
+        return image.oriented(forExifOrientation: orientation)
     }
 
     private static func rawImage(url: URL, adjustments: Adjustments) -> CIImage? {
