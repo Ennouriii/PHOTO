@@ -774,19 +774,28 @@ private struct RefineSectionView: View {
                     Button("+") { state.zoomRefine(by: 1.25) }
                     Button("Fit") { state.resetRefineZoom() }
                 }
-                if let data = state.refineImageData, let image = NSImage(data: data) {
-                    Image(nsImage: image)
+                if let cgImage = state.refineCGImage {
+                    Image(nsImage: NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)))
                         .resizable()
                         .scaledToFit()
                         .scaleEffect(state.refineZoomScale)
                         .cornerRadius(8)
+                        .overlay(alignment: .topTrailing) {
+                            if state.isRefineRendering {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .padding(6)
+                            }
+                        }
                 } else if let asset = state.selectedAsset, let thumb = state.largePreview(for: asset, maxPixelSize: 1600) {
                     Image(nsImage: thumb)
                         .resizable()
                         .scaledToFit()
                         .scaleEffect(state.refineZoomScale)
                         .cornerRadius(8)
-                    Text("Embedded preview shown. Rendering uses the full RAW decode (Apple CIRAWFilter) — that decode happens only here, never while browsing.")
+                    Text(state.isRefineRendering
+                        ? "Rendering the full decode…"
+                        : "Embedded preview shown while the full decode prepares. That decode happens only here, never while browsing.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -804,27 +813,50 @@ private struct RefineSectionView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Adjustments").font(.headline)
-                    slider("Exposure", value: \.exposure, range: -3...3, step: 0.05, format: "%.2f EV")
+                    Text("Changes render live on the decoded image. Save (⌘S) persists them to the catalog; export applies the identical pipeline. Originals are never modified.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    sectionTitle("White Balance")
                     slider("Temperature", value: \.temperature, range: 2000...12000, step: 50, format: "%.0f K")
                     slider("Tint", value: \.tint, range: -100...100, step: 1, format: "%.0f")
-                    slider("Brightness", value: \.brightness, range: -0.5...0.5, step: 0.01, format: "%.2f")
+
+                    sectionTitle("Light")
+                    slider("Exposure", value: \.exposure, range: -3...3, step: 0.05, format: "%.2f EV")
                     slider("Contrast", value: \.contrast, range: 0.25...2, step: 0.01, format: "%.2f")
+                    slider("Highlights", value: \.highlights, range: -1...1, step: 0.01, format: "%.2f")
+                    slider("Shadows", value: \.shadows, range: -1...1, step: 0.01, format: "%.2f")
+                    slider("Whites", value: \.whites, range: -1...1, step: 0.01, format: "%.2f")
+                    slider("Blacks", value: \.blacks, range: -1...1, step: 0.01, format: "%.2f")
+
+                    sectionTitle("Colour")
                     slider("Saturation", value: \.saturation, range: 0...2, step: 0.01, format: "%.2f")
+
+                    sectionTitle("Detail")
                     slider("Sharpness", value: \.sharpness, range: 0...1, step: 0.01, format: "%.2f")
                     slider("Luminance noise reduction", value: \.luminanceNoiseReduction, range: 0...1, step: 0.01, format: "%.2f")
                     slider("Colour noise reduction", value: \.colorNoiseReduction, range: 0...1, step: 0.01, format: "%.2f")
 
+                    sectionTitle("Geometry")
+                    slider("Straighten", value: \.straightenDegrees, range: -15...15, step: 0.1, format: "%.1f°")
+                    boundSlider("Crop width", value: cropWidthBinding, range: 0.05...1, step: 0.01, format: "%.0f%%")
+                    boundSlider("Crop height", value: cropHeightBinding, range: 0.05...1, step: 0.01, format: "%.0f%%")
+                        .disabled(state.adjustmentsDraft.cropLockAspect)
+                    slider("Crop centre X", value: \.cropCenterX, range: 0...1, step: 0.01, format: "%.2f")
+                    slider("Crop centre Y", value: \.cropCenterY, range: 0...1, step: 0.01, format: "%.2f")
+                    Toggle("Lock crop to camera aspect", isOn: cropLockBinding)
+                        .help("Keeps the crop at the original frame aspect ratio. Unlock to crop width and height independently.")
+
                     HStack(spacing: 10) {
-                        Button("Render Preview") { state.renderRefine() }
+                        Button("Save Adjustments") { state.saveAdjustments() }
                             .buttonStyle(.borderedProminent)
                             .disabled(state.selectedAsset == nil)
-                        Button("Save Adjustments") { state.saveAdjustments() }
-                            .disabled(state.selectedAsset == nil)
-                        Button("Reset") { state.adjustmentsDraft = Adjustments() }
+                        Button("Reset") {
+                            state.adjustmentsDraft = Adjustments()
+                            state.scheduleRefineRender()
+                        }
+                        .disabled(state.selectedAsset == nil)
                     }
-                    Text("Adjustments are stored in the catalog with the asset and applied again at render and export time. Originals are never modified by Refine.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
                 .padding(16)
             }
@@ -856,6 +888,77 @@ private struct RefineSectionView: View {
                 step: step
             )
         }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.headline)
+            .padding(.top, 6)
+    }
+
+    private func boundSlider(
+        _ title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double,
+        format: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title).font(.callout)
+                Spacer()
+                Text(String(format: format, value.wrappedValue * 100))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range, step: step)
+        }
+    }
+
+    /// Crop width editing. With the aspect lock on, height follows
+    /// from the width and the current frame aspect; rendering enforces
+    /// the same lock against the true frame, so the stored values and
+    /// the effective values cannot diverge silently.
+    private var cropWidthBinding: Binding<Double> {
+        Binding(
+            get: { state.adjustmentsDraft.cropWidth },
+            set: { newValue in
+                state.adjustmentsDraft.cropWidth = newValue
+                if state.adjustmentsDraft.cropLockAspect {
+                    state.adjustmentsDraft.cropHeight = Self.clampedCrop(newValue / state.refineFrameAspect)
+                }
+            }
+        )
+    }
+
+    private var cropHeightBinding: Binding<Double> {
+        Binding(
+            get: { state.adjustmentsDraft.cropHeight },
+            set: { newValue in
+                state.adjustmentsDraft.cropHeight = newValue
+                if state.adjustmentsDraft.cropLockAspect {
+                    state.adjustmentsDraft.cropWidth = Self.clampedCrop(newValue * state.refineFrameAspect)
+                }
+            }
+        )
+    }
+
+    private var cropLockBinding: Binding<Bool> {
+        Binding(
+            get: { state.adjustmentsDraft.cropLockAspect },
+            set: { newValue in
+                state.adjustmentsDraft.cropLockAspect = newValue
+                if newValue {
+                    state.adjustmentsDraft.cropHeight = Self.clampedCrop(
+                        state.adjustmentsDraft.cropWidth / state.refineFrameAspect
+                    )
+                }
+            }
+        )
+    }
+
+    private static func clampedCrop(_ value: Double) -> Double {
+        min(1, max(0.05, value))
     }
 }
 

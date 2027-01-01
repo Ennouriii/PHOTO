@@ -1,10 +1,10 @@
 # 19 — Keyboard-first Browse/Cull workflow (audit follow-up)
 
 *Status: P0 implemented on `arena/12ca8a66-photo` after the v1.1.2
-functional audit (app now at v1.2.0). Refine live rendering, geometry
-and the full IPTC metadata model remain as P1–P3 below — this document
-records the root-cause audit so those phases don't regress to
-button-only workarounds.*
+functional audit (app now at v1.2.0). P1 (live Refine), P2 (geometry)
+and the P4 sample intake landed in v1.3.0; the full IPTC metadata
+model (P3) follows below. This document records the root-cause audit
+so later phases don't regress to button-only workarounds.*
 
 ## Audit findings (root causes, not symptoms)
 
@@ -74,6 +74,7 @@ unknown-field-preserving XMP writer were audited and are **not** implicated.
   DOM-surgery writer so unknown fields survive; collapsible
   sections UI with Expand/Collapse All; batch applies non-empty
   patch fields only.
-- **P4 Real-RAF gate:** still blocked on sample Fujifilm X-H2S/X-T2
-  RAF files to evidence CIRAWFilter vs LibRaw (licensing already
-  evaluated in `docs/15`). Synthetic RAF fixtures cannot close this.
+- **P4 Real-RAF gate:** samples received (see above); the open item
+  is the on-Mac CIRAWFilter measurement via the fixture-gated tests.
+  A lossy-compressed RAF sample is still wanted (LibRaw cannot open
+  that variant at all). Synthetic RAF fixtures cannot close this.

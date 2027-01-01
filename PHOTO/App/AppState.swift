@@ -15,7 +15,12 @@ final class AppState: ObservableObject {
     @Published var statusMessage: String = "Ready"
     @Published var metadataDraft = PhotoMetadata()
     @Published var adjustmentsDraft = Adjustments()
-    @Published private(set) var refineImageData: Data?
+    /// Live Refine preview, rendered from the draft adjustments through
+    /// `RefineService` (shared GPU context, no JPEG round-trip).
+    @Published private(set) var refineCGImage: CGImage?
+    @Published private(set) var isRefineRendering = false
+    private var refineRenderTask: Task<Void, Never>?
+    private var refineRenderGeneration = 0
     @Published private(set) var relinkCandidates: [RelinkCandidateRecord] = []
     @Published private(set) var exportReport: ExportReport?
     @Published private(set) var exportPresets: [ExportPreset] = []
@@ -451,7 +456,7 @@ final class AppState: ObservableObject {
 
     private func showAsset(_ asset: AssetRecord) {
         selectedAssetID = asset.id
-        refineImageData = nil
+        refineCGImage = nil
         loupeZoomScale = 1
         refineZoomScale = 1
         Task {
@@ -460,6 +465,9 @@ final class AppState: ObservableObject {
                 adjustmentsDraft = try await store.adjustments(assetID: asset.id) ?? Adjustments()
             } catch {
                 adjustmentsDraft = Adjustments()
+            }
+            if currentSection == .refine {
+                scheduleRefineRender()
             }
         }
     }
@@ -981,7 +989,7 @@ final class AppState: ObservableObject {
             importThumbnailCache.removeAll()
             metadataDraft = PhotoMetadata()
             adjustmentsDraft = Adjustments()
-            refineImageData = nil
+            refineCGImage = nil
             await reload()
             await refreshMountedVolumes()
             refreshImportSources()
@@ -1071,25 +1079,52 @@ final class AppState: ObservableObject {
 
     // MARK: - Refine
 
-    func renderRefine() {
-        guard let asset = selectedAsset, let url = assetURL(asset), isAvailable(asset) else {
-            statusMessage = "The selected original is offline, so it cannot be rendered."
-            return
+    /// Aspect (width/height) of the frame being refined, for the crop
+    /// aspect lock. Uses the live render when available; rendering
+    /// re-enforces the lock against the true frame aspect regardless.
+    var refineFrameAspect: Double {
+        if let image = refineCGImage, image.height > 0 {
+            return Double(image.width) / Double(image.height)
         }
+        return 3.0 / 2.0
+    }
+
+    /// Forces an immediate preview render (e.g. when entering Refine).
+    func renderRefine() {
+        scheduleRefineRender(immediate: true)
+    }
+
+    /// Debounced live preview: slider movements schedule a render
+    /// ~150 ms later; only the newest generation may publish its image,
+    /// so fast dragging never shows a stale frame. The render itself
+    /// runs off the main actor through the shared CIContext at preview
+    /// size (1600 px) — RAW full decode happens only here, never while
+    /// browsing.
+    func scheduleRefineRender(immediate: Bool = false) {
+        guard let asset = selectedAsset, let url = assetURL(asset), isAvailable(asset) else { return }
         let adjustments = adjustmentsDraft
-        isBusy = true
-        Task {
-            let data = await Task.detached { () -> Data? in
-                guard let cgImage = RefineService.render(url: url, adjustments: adjustments, maxDimension: 1600) else {
-                    return nil
-                }
-                return ExportService.jpegData(image: cgImage, quality: 0.92)
+        let assetID = asset.id
+        refineRenderGeneration += 1
+        let generation = refineRenderGeneration
+        refineRenderTask?.cancel()
+        isRefineRendering = true
+        refineRenderTask = Task { [weak self] in
+            if !immediate {
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+            guard !Task.isCancelled else { return }
+            let cgImage = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+                RefineService.render(url: url, adjustments: adjustments, maxDimension: 1600)
             }.value
-            refineImageData = data
-            statusMessage = data == nil
-                ? "Refine render failed for \(asset.filename) (unsupported RAW decoder?)."
-                : "Refine preview rendered from \(asset.filename)."
-            isBusy = false
+            guard let self, !Task.isCancelled,
+                  self.refineRenderGeneration == generation,
+                  self.selectedAssetID == assetID
+            else { return }
+            self.refineCGImage = cgImage
+            self.isRefineRendering = false
+            if cgImage == nil {
+                self.statusMessage = "Refine render failed for \(asset.filename) (unsupported RAW decoder?)."
+            }
         }
     }
 

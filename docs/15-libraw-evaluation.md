@@ -72,6 +72,27 @@ recovery) with no licence contamination and acceptable output parity.
    reaches the supported deployment target and its quality can be
    compared on the same corpus.
 
+## Corpus update — 2027‑01‑01 (samples received)
+
+The owner's three X-H2S RAFs (`DSCF6374–6376.RAF`, lossless-compressed,
+firmware 7.30) are now in the local fixture directory; see
+`docs/fixtures/xh2s-raf.md` for hashes and structural evidence, and
+`scripts/probe-raf.py` to reproduce it. Findings so far:
+
+- Embedded 4416×2944 preview + clean EXIF in every file ⇒ the
+  browse/cull (preview-only) path needs no sensor decode and no LibRaw.
+- Fixture-gated tests (`testRealXHSRAF...` in `PHOTOTests`) now measure
+  the remaining unknowns on a Mac that has the files: CIRAWFilter
+  selector/output behaviour, full-decode render, adjustment response,
+  and the sidecar round-trip with the original's hash unchanged.
+
+**Gate status:** sample blocker removed; macOS decode measurement is
+the only outstanding evidence. D-RAW-1 (Apple engine primary, LibRaw
+behind the `RefineService.rawImage()` boundary) **stands** until that
+measurement shows Apple failing on this corpus or LibRaw winning
+measurably. A lossy-compressed RAF sample would still be valuable —
+it is the one variant LibRaw cannot open at all.
+
 ## References
 
 - https://github.com/LibRaw/LibRaw/blob/master/COPYRIGHT

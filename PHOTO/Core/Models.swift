@@ -288,25 +288,134 @@ public struct AssetRecord: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// Non-destructive Refine adjustments (schema v2, PHOTO 1.3).
+///
+/// Schema v1 (PHOTO ≤1.2) had a single Brightness slider and no
+/// Highlights/Shadows/Whites/Blacks or geometry. The v2 layout follows
+/// the Lightroom panel order — White Balance, Light, Colour, Detail,
+/// Geometry — and decodes v1 JSON tolerantly: missing keys fall back
+/// to the v2 defaults and the decoded value reports schemaVersion 2.
+/// The legacy `brightness` value is *retained* (not folded into
+/// exposure) so adjustments saved by v1.2.x keep rendering exactly as
+/// before; it is no longer reachable from the UI, and new saves always
+/// write 0. Dropping it outright is a schema-v3 decision.
 public struct Adjustments: Codable, Equatable, Sendable {
-    public var schemaVersion: Int = 1
+    public var schemaVersion: Int = 2
     public var engine: String = "apple-ciraw"
-    public var exposure: Double = 0
+
+    // White Balance
     public var temperature: Double = 6500
     public var tint: Double = 0
-    public var brightness: Double = 0
+
+    // Light
+    public var exposure: Double = 0
     public var contrast: Double = 1
+    /// −1…1 (Lightroom ±100 scaled). Applied with CIHighlightShadowAdjust.
+    public var highlights: Double = 0
+    /// −1…1. Applied with CIHighlightShadowAdjust.
+    public var shadows: Double = 0
+    /// −1…1. Applied via the top end of a computed CIToneCurve.
+    public var whites: Double = 0
+    /// −1…1. Applied via the bottom end of a computed CIToneCurve.
+    public var blacks: Double = 0
+    /// Legacy schema-v1 brightness (−0.5…0.5). Rendering-only; see above.
+    public var brightness: Double = 0
+
+    // Colour
     public var saturation: Double = 1
+
+    // Detail
     public var sharpness: Double = 0
     public var luminanceNoiseReduction: Double = 0
     public var colorNoiseReduction: Double = 0
 
+    // Geometry — normalized units. The crop rectangle is expressed in
+    // the *straightened* frame, origin top-left, so it stays meaningful
+    // regardless of pixel dimensions or EXIF orientation.
+    /// −15…15 degrees; positive straightens clockwise (Lightroom convention).
+    public var straightenDegrees: Double = 0
+    /// Crop width as a fraction of the frame width (0.05…1).
+    public var cropWidth: Double = 1
+    /// Crop height as a fraction of the frame height (0.05…1).
+    public var cropHeight: Double = 1
+    /// Crop rectangle centre, as a fraction across (0…1, from left).
+    public var cropCenterX: Double = 0.5
+    /// Crop rectangle centre, as a fraction down (0…1, from top).
+    public var cropCenterY: Double = 0.5
+    /// When true (default), the crop keeps the camera (frame) aspect:
+    /// editing the width derives the height, and rendering re-enforces
+    /// the lock against the actual frame aspect. Unlock to crop freely.
+    public var cropLockAspect: Bool = true
+
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = 2 // v1 payloads migrate on decode; re-saved as v2.
+        engine = try container.decodeIfPresent(String.self, forKey: .engine) ?? "apple-ciraw"
+        temperature = try container.decodeIfPresent(Double.self, forKey: .temperature) ?? 6500
+        tint = try container.decodeIfPresent(Double.self, forKey: .tint) ?? 0
+        exposure = try container.decodeIfPresent(Double.self, forKey: .exposure) ?? 0
+        contrast = try container.decodeIfPresent(Double.self, forKey: .contrast) ?? 1
+        highlights = try container.decodeIfPresent(Double.self, forKey: .highlights) ?? 0
+        shadows = try container.decodeIfPresent(Double.self, forKey: .shadows) ?? 0
+        whites = try container.decodeIfPresent(Double.self, forKey: .whites) ?? 0
+        blacks = try container.decodeIfPresent(Double.self, forKey: .blacks) ?? 0
+        brightness = try container.decodeIfPresent(Double.self, forKey: .brightness) ?? 0
+        saturation = try container.decodeIfPresent(Double.self, forKey: .saturation) ?? 1
+        sharpness = try container.decodeIfPresent(Double.self, forKey: .sharpness) ?? 0
+        luminanceNoiseReduction = try container.decodeIfPresent(Double.self, forKey: .luminanceNoiseReduction) ?? 0
+        colorNoiseReduction = try container.decodeIfPresent(Double.self, forKey: .colorNoiseReduction) ?? 0
+        straightenDegrees = try container.decodeIfPresent(Double.self, forKey: .straightenDegrees) ?? 0
+        cropWidth = try container.decodeIfPresent(Double.self, forKey: .cropWidth) ?? 1
+        cropHeight = try container.decodeIfPresent(Double.self, forKey: .cropHeight) ?? 1
+        cropCenterX = try container.decodeIfPresent(Double.self, forKey: .cropCenterX) ?? 0.5
+        cropCenterY = try container.decodeIfPresent(Double.self, forKey: .cropCenterY) ?? 0.5
+        cropLockAspect = try container.decodeIfPresent(Bool.self, forKey: .cropLockAspect) ?? true
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, engine, temperature, tint, exposure, contrast
+        case highlights, shadows, whites, blacks, brightness, saturation
+        case sharpness, luminanceNoiseReduction, colorNoiseReduction
+        case straightenDegrees, cropWidth, cropHeight, cropCenterX, cropCenterY, cropLockAspect
+    }
 
     public var isDefault: Bool {
         exposure == 0 && temperature == 6500 && tint == 0 && brightness == 0
-            && contrast == 1 && saturation == 1 && sharpness == 0
+            && contrast == 1 && highlights == 0 && shadows == 0
+            && whites == 0 && blacks == 0
+            && saturation == 1 && sharpness == 0
             && luminanceNoiseReduction == 0 && colorNoiseReduction == 0
+            && !hasGeometry
+    }
+
+    public var hasGeometry: Bool {
+        straightenDegrees != 0
+            || cropWidth != 1 || cropHeight != 1
+            || cropCenterX != 0.5 || cropCenterY != 0.5
+    }
+
+    /// The effective crop rectangle in normalized frame coordinates
+    /// (origin top-left), clamped inside the frame. `frameAspect` is
+    /// width/height of the straightened frame; when `cropLockAspect`
+    /// is true the rectangle's aspect is forced to match it.
+    public func normalizedCropRect(frameAspect: Double) -> (x: Double, y: Double, width: Double, height: Double) {
+        func clamped(_ value: Double, _ range: ClosedRange<Double>) -> Double {
+            min(range.upperBound, max(range.lowerBound, value))
+        }
+        var width = clamped(cropWidth, 0.05...1)
+        var height = clamped(cropHeight, 0.05...1)
+        if cropLockAspect, frameAspect > 0 {
+            height = clamped(width / frameAspect, 0.05...1)
+            // Height hit a bound: re-derive width so the lock still holds.
+            if height == 1 || height == 0.05 {
+                width = clamped(height * frameAspect, 0.05...1)
+            }
+        }
+        let x = clamped(cropCenterX - width / 2, 0...(1 - width))
+        let y = clamped(cropCenterY - height / 2, 0...(1 - height))
+        return (x, y, width, height)
     }
 }
 

@@ -1262,4 +1262,192 @@ final class PHOTOTests: XCTestCase {
         XCTAssertEqual(pending.first?.assetID, assetID)
         XCTAssertNil(pending.first?.metadata.flag)
     }
+
+    // MARK: - Adjustments schema v2 / Refine pipeline (P1, P2)
+
+    func testAdjustmentsSchemaV2DecodesV1JSONTolerantly() throws {
+        // Payload as written by PHOTO 1.2.x (schemaVersion 1, brightness slider).
+        let v1 = """
+        {"schemaVersion":1,"engine":"apple-ciraw","exposure":0.5,"temperature":5200,"tint":10,\
+        "brightness":0.15,"contrast":1.2,"saturation":0.8,"sharpness":0.3,\
+        "luminanceNoiseReduction":0.2,"colorNoiseReduction":0.1}
+        """
+        let decoded = try JSONDecoder().decode(Adjustments.self, from: Data(v1.utf8))
+        XCTAssertEqual(decoded.schemaVersion, 2, "v1 payloads migrate to schema v2 on decode")
+        XCTAssertEqual(decoded.exposure, 0.5)
+        XCTAssertEqual(decoded.temperature, 5200)
+        XCTAssertEqual(decoded.tint, 10)
+        XCTAssertEqual(decoded.brightness, 0.15, "legacy brightness is retained so v1 adjustments render unchanged")
+        XCTAssertEqual(decoded.contrast, 1.2)
+        XCTAssertEqual(decoded.saturation, 0.8)
+        XCTAssertEqual(decoded.highlights, 0)
+        XCTAssertEqual(decoded.shadows, 0)
+        XCTAssertEqual(decoded.whites, 0)
+        XCTAssertEqual(decoded.blacks, 0)
+        XCTAssertEqual(decoded.straightenDegrees, 0)
+        XCTAssertEqual(decoded.cropWidth, 1)
+        XCTAssertEqual(decoded.cropHeight, 1)
+        XCTAssertTrue(decoded.cropLockAspect)
+        XCTAssertFalse(decoded.isDefault, "retained legacy brightness must keep the adjustment non-default")
+        XCTAssertTrue(Adjustments().isDefault)
+    }
+
+    func testAdjustmentsV2RoundTripAndCropRectMath() throws {
+        var adjustments = Adjustments()
+        adjustments.exposure = -1.25
+        adjustments.highlights = 0.5
+        adjustments.shadows = -0.25
+        adjustments.whites = 0.75
+        adjustments.blacks = -0.5
+        adjustments.straightenDegrees = -7.5
+        adjustments.cropWidth = 0.6
+        adjustments.cropLockAspect = true
+        let encoded = try JSONEncoder().encode(adjustments)
+        XCTAssertEqual(try JSONDecoder().decode(Adjustments.self, from: encoded), adjustments)
+
+        // 3:2 frame, width 0.6 with the lock on → height 0.4, centred.
+        let locked = adjustments.normalizedCropRect(frameAspect: 1.5)
+        XCTAssertEqual(locked.width, 0.6, accuracy: 1e-9)
+        XCTAssertEqual(locked.height, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(locked.x, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(locked.y, 0.3, accuracy: 1e-9)
+
+        // Unlocked crop is independent; centres clamp inside the frame.
+        var free = Adjustments()
+        free.cropLockAspect = false
+        free.cropWidth = 0.5
+        free.cropHeight = 0.25
+        free.cropCenterX = 0
+        free.cropCenterY = 1
+        let rect = free.normalizedCropRect(frameAspect: 1.5)
+        XCTAssertEqual(rect.width, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(rect.height, 0.25, accuracy: 1e-9)
+        XCTAssertEqual(rect.x, 0, accuracy: 1e-9)
+        XCTAssertEqual(rect.y, 0.75, accuracy: 1e-9)
+    }
+
+    func testRefineLightControlsChangePixels() throws {
+        let file = tempRoot.appendingPathComponent("light.jpg")
+        try writeJPEG(url: file, width: 96, height: 64)
+        let before = try FileFingerprint.sha256Hex(url: file)
+
+        func rendered(_ mutate: (inout Adjustments) -> Void) throws -> Data {
+            var adjustments = Adjustments()
+            mutate(&adjustments)
+            let image = try XCTUnwrap(RefineService.render(url: file, adjustments: adjustments, maxDimension: 96))
+            return try XCTUnwrap(ExportService.jpegData(image: image, quality: 0.92))
+        }
+
+        let base = try rendered { _ in }
+        XCTAssertNotEqual(try rendered { $0.highlights = 1 }, base)
+        XCTAssertNotEqual(try rendered { $0.highlights = -1 }, base)
+        XCTAssertNotEqual(try rendered { $0.shadows = 1 }, base)
+        XCTAssertNotEqual(try rendered { $0.shadows = -1 }, base)
+        XCTAssertNotEqual(try rendered { $0.whites = 1 }, base)
+        XCTAssertNotEqual(try rendered { $0.whites = -1 }, base)
+        XCTAssertNotEqual(try rendered { $0.blacks = 1 }, base)
+        XCTAssertNotEqual(try rendered { $0.blacks = -1 }, base)
+        XCTAssertEqual(try FileFingerprint.sha256Hex(url: file), before, "Refine must never modify the original")
+    }
+
+    func testRefineGeometryCropAndStraighten() throws {
+        let file = tempRoot.appendingPathComponent("geometry.jpg")
+        try writeJPEG(url: file, width: 96, height: 64)
+
+        var cropped = Adjustments()
+        cropped.cropLockAspect = false
+        cropped.cropWidth = 0.5
+        cropped.cropHeight = 0.5
+        let cropImage = try XCTUnwrap(RefineService.render(url: file, adjustments: cropped))
+        XCTAssertEqual(cropImage.width, 48)
+        XCTAssertEqual(cropImage.height, 32)
+
+        var straightened = Adjustments()
+        straightened.straightenDegrees = 10
+        let straightImage = try XCTUnwrap(RefineService.render(url: file, adjustments: straightened))
+        XCTAssertGreaterThan(straightImage.width, 96, "rotating a landscape frame must grow the extent")
+        XCTAssertNotEqual(
+            ExportService.jpegData(image: straightImage, quality: 0.92),
+            ExportService.jpegData(image: try XCTUnwrap(RefineService.render(url: file, adjustments: Adjustments())), quality: 0.92)
+        )
+    }
+
+    // MARK: - Real RAF fixtures (P4 gate, docs/fixtures/xh2s-raf.md)
+
+    /// The owner's real-camera RAF corpus. Photographs are never
+    /// committed and CI never has them, so these tests skip there; on a
+    /// machine with the fixtures in place they are the D-RAW-1 harness.
+    private func realRAFFixtures() throws -> [URL] {
+        var directories: [URL] = []
+        if let env = ProcessInfo.processInfo.environment["PHOTO_FIXTURES_DIR"], !env.isEmpty {
+            directories.append(URL(fileURLWithPath: env, isDirectory: true))
+        }
+        let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        directories.append(testsDirectory.deletingLastPathComponent().appendingPathComponent("PHOTO-fixtures"))
+        for directory in directories {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { continue }
+            let urls = names
+                .filter { $0.lowercased().hasSuffix(".raf") }
+                .sorted()
+                .map { directory.appendingPathComponent($0) }
+            if !urls.isEmpty { return urls }
+        }
+        throw XCTSkip("Real RAF fixtures not present — see docs/fixtures/xh2s-raf.md")
+    }
+
+    func testRealXHSRAFEmbeddedPreviewsAndMetadata() throws {
+        for url in try realRAFFixtures() {
+            let before = try FileFingerprint.sha256Hex(url: url)
+            let metadata = BrowsePipeline.readImageMetadata(url: url)
+            XCTAssertEqual(metadata.make?.uppercased(), "FUJIFILM", url.path)
+            XCTAssertEqual(metadata.model, "X-H2S", url.path)
+            XCTAssertEqual(metadata.orientation, 1, url.path)
+            XCTAssertGreaterThan(metadata.width ?? 0, 0, url.path)
+            XCTAssertGreaterThan(metadata.height ?? 0, 0, url.path)
+
+            DecodeCounter.shared.reset()
+            let thumb = try XCTUnwrap(BrowsePipeline.embeddedPreview(url: url, maxPixelSize: 320), url.path)
+            let preview = try XCTUnwrap(BrowsePipeline.embeddedPreview(url: url, maxPixelSize: 1600), url.path)
+            XCTAssertLessThanOrEqual(max(thumb.width, thumb.height), 320, url.path)
+            XCTAssertLessThanOrEqual(max(preview.width, preview.height), 1600, url.path)
+            XCTAssertEqual(DecodeCounter.shared.value, 0, "browsing a RAW must never full-decode: \(url.path)")
+            XCTAssertEqual(try FileFingerprint.sha256Hex(url: url), before, "reads must not modify the original")
+        }
+    }
+
+    func testRealXHSRAFRefineDecodeAndSidecar() throws {
+        let fixtures = try realRAFFixtures()
+        let source = try XCTUnwrap(fixtures.first)
+        // Work on a copy: the gate must never write to the corpus files.
+        let copy = tempRoot.appendingPathComponent(source.lastPathComponent)
+        try FileManager.default.copyItem(at: source, to: copy)
+        let before = try FileFingerprint.sha256Hex(url: copy)
+
+        DecodeCounter.shared.reset()
+        let base = try XCTUnwrap(RefineService.render(url: copy, adjustments: Adjustments(), maxDimension: 1600))
+        XCTAssertGreaterThanOrEqual(DecodeCounter.shared.value, 1, "Refine is the one place a full decode may happen")
+        XCTAssertLessThanOrEqual(max(base.width, base.height), 1600)
+
+        var brighter = Adjustments()
+        brighter.exposure = 1
+        brighter.highlights = 0.5
+        let exposed = try XCTUnwrap(RefineService.render(url: copy, adjustments: brighter, maxDimension: 1600))
+        XCTAssertNotEqual(
+            ExportService.jpegData(image: base, quality: 0.9),
+            ExportService.jpegData(image: exposed, quality: 0.9)
+        )
+        XCTAssertEqual(try FileFingerprint.sha256Hex(url: copy), before, "Refine rendering must not touch the original")
+
+        let metadata = PhotoMetadata(caption: "Gate probe — X-H2S fixture", rating: 4, colourLabel: .red)
+        _ = try MetadataService.writeSidecar(
+            metadata: metadata,
+            for: copy,
+            backupDirectory: tempRoot.appendingPathComponent("backups", isDirectory: true)
+        )
+        let loaded = MetadataService.loadMetadata(for: copy)
+        XCTAssertEqual(loaded.caption, "Gate probe — X-H2S fixture")
+        XCTAssertEqual(loaded.rating, 4)
+        XCTAssertEqual(loaded.colourLabel, .red)
+        XCTAssertEqual(try FileFingerprint.sha256Hex(url: copy), before, "RAW metadata lives in the sidecar; the original bytes are untouched")
+    }
 }
