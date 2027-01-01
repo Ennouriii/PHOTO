@@ -1396,13 +1396,17 @@ final class PHOTOTests: XCTestCase {
 
         // Straighten + explicit locked crop: output keeps the camera
         // 3:2 aspect even though fractions apply to the rotated canvas.
+        // (Run at 480px: at 96px, fractional-extent rounding alone
+        // shifts the aspect by ~0.045.)
+        let lockedFile = tempRoot.appendingPathComponent("geometry-locked.jpg")
+        try writeJPEG(url: lockedFile, width: 480, height: 320)
         var straightCropped = Adjustments()
         straightCropped.straightenDegrees = 10
         straightCropped.cropWidth = 0.6
         straightCropped.cropLockAspect = true
-        let lockedImage = try XCTUnwrap(RefineService.render(url: file, adjustments: straightCropped))
+        let lockedImage = try XCTUnwrap(RefineService.render(url: lockedFile, adjustments: straightCropped))
         let lockedAspect = Double(lockedImage.width) / Double(lockedImage.height)
-        XCTAssertEqual(lockedAspect, 1.5, accuracy: 0.04)
+        XCTAssertEqual(lockedAspect, 1.5, accuracy: 0.01)
         XCTAssertNotEqual(
             ExportService.jpegData(image: straightImage, quality: 0.92),
             ExportService.jpegData(image: try XCTUnwrap(RefineService.render(url: file, adjustments: Adjustments())), quality: 0.92)
