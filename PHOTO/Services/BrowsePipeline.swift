@@ -85,10 +85,13 @@ public enum BrowsePipeline {
             return nil
         }
 
-        let tiff = dictionary("TIFF")
-        let exif = dictionary("Exif")
-        let iptc = dictionary("IPTC")
-        let gps = dictionary("GPS")
+        // ImageIO names nested metadata dictionaries with braces
+        // (kCGImagePropertyTIFFDictionary == "{TIFF}"), unlike the plain
+        // top-level scalar keys such as "PixelWidth".
+        let tiff = dictionary("{TIFF}")
+        let exif = dictionary("{Exif}")
+        let iptc = dictionary("{IPTC}")
+        let gps = dictionary("{GPS}")
 
         let rawCapture = string(exif, "DateTimeOriginal")
             ?? string(tiff, "DateTime")

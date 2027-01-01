@@ -98,16 +98,10 @@ final class PHOTOTests: XCTestCase {
         try Data("not an image".utf8).write(to: folder.appendingPathComponent("notes.txt"))
 
         let probeURL = folder.appendingPathComponent("DSC0002.jpg")
-        var probeProps: NSDictionary?
-        if let probeSource = CGImageSourceCreateWithURL(probeURL as CFURL, nil),
-           let copiedProps = CGImageSourceCopyPropertiesAtIndex(probeSource, 0, nil) {
-            probeProps = copiedProps as NSDictionary
-        }
-        let probeKeys = (probeProps?.allKeys as? [String])?.sorted() ?? []
-        let tiffDesc = String(describing: probeProps?["TIFF"])
-        let exifDesc = String(describing: probeProps?["Exif"])
         let direct = BrowsePipeline.readImageMetadata(url: probeURL)
-        XCTAssertEqual(direct.model, "X-H2S", "PROBE keys=\(probeKeys) tiff=\(tiffDesc) exif=\(exifDesc) direct=\(direct)")
+        XCTAssertEqual(direct.make, "FUJIFILM")
+        XCTAssertEqual(direct.model, "X-H2S")
+        XCTAssertEqual(direct.captureTime?.contains("2026-01-02"), true)
 
         let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog.sqlite3"))
         try await store.addCameraBody(CameraBodyRecord(make: "FUJIFILM", model: "X-H2S", nickname: "Body 1"))
