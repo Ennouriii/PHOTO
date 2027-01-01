@@ -167,7 +167,8 @@ public enum IngestService {
                     indexURL = destinationURL
                 }
 
-                let stored = try await indexFile(at: indexURL, jobID: jobID, sha256: sha256, store: store)
+                let indexedVolumeRoot = copyDestinationRoot == nil ? sourceVolumeRoot : VolumeIdentity.root(for: indexURL)
+                let stored = try await indexFile(at: indexURL, volumeRoot: indexedVolumeRoot, jobID: jobID, sha256: sha256, store: store)
                 if indexed == 0 { primaryVolumeID = stored.volumeID }
                 indexed += 1
                 if didCopy { copied += 1 }
@@ -183,8 +184,7 @@ public enum IngestService {
 
     /// Registers volume/folder and stores one asset + its metadata.
     /// Shared by scan-in-place, copy-ingest and the import review flow.
-    private static func indexFile(at indexURL: URL, jobID: String, sha256: String?, store: CatalogStore) async throws -> AssetRecord {
-        let volumeRoot = VolumeIdentity.root(for: indexURL)
+    private static func indexFile(at indexURL: URL, volumeRoot: URL, jobID: String, sha256: String?, store: CatalogStore) async throws -> AssetRecord {
         let candidate = VolumeIdentity.candidate(forRoot: volumeRoot)
         let volumeID = try await store.registerVolume(candidate)
         let relativePath = VolumeIdentity.relativePath(from: volumeRoot, to: indexURL)
@@ -349,7 +349,7 @@ public enum IngestService {
                     }
                     indexURL = destURL
                 }
-                let stored = try await indexFile(at: indexURL, jobID: jobID, sha256: sha256, store: store)
+                let stored = try await indexFile(at: indexURL, volumeRoot: VolumeIdentity.root(for: indexURL), jobID: jobID, sha256: sha256, store: store)
                 report.newAssetIDs.append(stored.id)
                 if mode == .addInPlace { report.indexedInPlace += 1 }
             } catch {
