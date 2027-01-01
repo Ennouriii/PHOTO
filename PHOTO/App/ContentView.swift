@@ -85,16 +85,14 @@ private func byteString(_ bytes: Int64?) -> String {
     return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
 }
 
-private extension Binding {
-    static func optionalText(
-        get: @escaping () -> String?,
-        set: @escaping (String?) -> Void
-    ) -> Binding<String> {
-        Binding(
-            get: { get() ?? "" },
-            set: { set($0.isEmpty ? nil : $0) }
-        )
-    }
+private func optionalTextBinding(
+    get: @escaping () -> String?,
+    set: @escaping (String?) -> Void
+) -> Binding<String> {
+    Binding(
+        get: { get() ?? "" },
+        set: { set($0.isEmpty ? nil : $0) }
+    )
 }
 
 // MARK: - Browse / Cull
@@ -330,7 +328,7 @@ private struct MetadataFieldsView: View {
     }
 
     private func captionField(_ title: String, keyPath: WritableKeyPath<PhotoMetadata, String?>) -> some View {
-        TextField(title, text: Binding.optionalText(
+        TextField(title, text: optionalTextBinding(
             get: { state.metadataDraft[keyPath: keyPath] },
             set: { state.metadataDraft[keyPath: keyPath] = $0 }
         ))
