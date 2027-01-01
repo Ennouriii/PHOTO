@@ -387,7 +387,8 @@ final class PHOTOTests: XCTestCase {
 
         // EXIF pixel dimensions must describe the delivered pixels, not the source.
         let sourceRef = try XCTUnwrap(CGImageSourceCreateWithURL(output as CFURL, nil))
-        let props = CGImageSourceCopyPropertiesAtIndex(sourceRef, 0, nil) as NSDictionary
+        let copiedProps = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(sourceRef, 0, nil))
+        let props = copiedProps as NSDictionary
         let exif = props["{Exif}"] as? NSDictionary
         XCTAssertEqual((exif?["PixelXDimension"] as? NSNumber)?.intValue, meta.width)
         XCTAssertEqual((exif?["PixelYDimension"] as? NSNumber)?.intValue, meta.height)
