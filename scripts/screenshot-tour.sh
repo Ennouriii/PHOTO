@@ -78,7 +78,7 @@ capture() {
 }
 
 # First launch also seeds the demo catalog, so give it longer.
-capture ingest 10 || true
+capture import 10 || true
 for section in browse cull refine metadata export settings; do
   capture "$section" 5 || true
 done

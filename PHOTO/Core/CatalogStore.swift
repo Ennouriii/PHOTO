@@ -20,6 +20,17 @@ private final class CatalogDatabaseHandle: @unchecked Sendable {
 /// and sidecars on external volumes remain authoritative and are never moved
 /// or rewritten by ordinary catalog operations.
 public actor CatalogStore {
+    /// Resolves a user-chosen catalog location (a `.photo` package directory
+    /// or a catalog file) to the SQLite database URL inside it.
+    public static func databaseURL(forCatalogLocation location: URL) -> URL {
+        var isDirectory: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: location.path, isDirectory: &isDirectory)
+        if exists, isDirectory.boolValue {
+            return location.appendingPathComponent("catalog.sqlite3")
+        }
+        return location
+    }
+
     public let url: URL
     private let dbHandle = CatalogDatabaseHandle()
 

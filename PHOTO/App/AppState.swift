@@ -34,6 +34,35 @@ final class AppState: ObservableObject {
         didSet { UserDefaults.standard.set(exportFilenameTemplate, forKey: "exportFilenameTemplate") }
     }
     private let exportBox = ExportProgressBox()
+    @Published var pendingSection: WorkflowSection?
+    @Published private(set) var importSources: [ImportSourceVolume] = []
+    @Published var selectedImportSourceRoot: String?
+    @Published var importMode: ImportMode = .copyToLibrary {
+        didSet { UserDefaults.standard.set(importMode.rawValue, forKey: "importMode") }
+    }
+    @Published var importDestinationPath: String = "" {
+        didSet { UserDefaults.standard.set(importDestinationPath, forKey: "importDestinationPath") }
+    }
+    @Published private(set) var importDestinationHistory: [String] = []
+    @Published var importOrganizeKind: ImportOrganizeKind = .byDate {
+        didSet { UserDefaults.standard.set(importOrganizeKind.rawValue, forKey: "importOrganizeKind") }
+    }
+    @Published var importSubfolderName: String = "" {
+        didSet { UserDefaults.standard.set(importSubfolderName, forKey: "importSubfolderName") }
+    }
+    @Published var goToCullAfterImport = true
+    @Published private(set) var isImportReview = false
+    @Published private(set) var importCandidates: [ImportCandidate] = []
+    @Published var importSelectedIDs: Set<String> = []
+    @Published var importFileTypeFilter: ImportFileTypeFilter = .all
+    @Published private(set) var importSourceLabel: String = ""
+    @Published private(set) var isImporting = false
+    @Published private(set) var importCompleted = 0
+    @Published private(set) var importTotal = 0
+    @Published private(set) var recentCatalogPaths: [String] = []
+    private let importBox = ExportProgressBox()
+    private var importThumbnailCache: [String: NSImage] = [:]
+    private var lastImportSourceRootPath: String?
 
     // Settings form fields.
     @Published var newBodyMake = ""
@@ -43,7 +72,7 @@ final class AppState: ObservableObject {
     @Published var packSubject = ""
     @Published var packLicence = ""
 
-    let store: CatalogStore
+    var store: CatalogStore
     let applicationSupport: URL
     private(set) var previewCache: PreviewCache
     private var thumbnailCache: [String: NSImage] = [:]
@@ -58,7 +87,10 @@ final class AppState: ObservableObject {
         applicationSupport = base.appendingPathComponent("PHOTO", isDirectory: true)
         try? FileManager.default.createDirectory(at: applicationSupport, withIntermediateDirectories: true)
 
-        let url = catalogURL ?? applicationSupport.appendingPathComponent("catalog.sqlite3")
+        let storedCatalogPath = UserDefaults.standard.string(forKey: "currentCatalogPath")
+        let url = catalogURL
+            ?? storedCatalogPath.flatMap { FileManager.default.fileExists(atPath: $0) ? URL(fileURLWithPath: $0) : nil }
+            ?? applicationSupport.appendingPathComponent("catalog.sqlite3")
         catalogPath = url.path
         if let opened = try? CatalogStore(url: url) {
             store = opened
@@ -80,13 +112,20 @@ final class AppState: ObservableObject {
         let resolvedCacheLimit = storedLimit > 0 ? storedLimit : 2048
         cacheLimitMB = resolvedCacheLimit
         exportFilenameTemplate = defaults.string(forKey: "exportFilenameTemplate") ?? ""
+        importDestinationPath = defaults.string(forKey: "importDestinationPath") ?? ""
+        importDestinationHistory = Self.loadStringArray(defaults, key: "importDestinationHistory")
+        recentCatalogPaths = Self.loadStringArray(defaults, key: "recentCatalogPaths")
+        if let modeRaw = defaults.string(forKey: "importMode"), let mode = ImportMode(rawValue: modeRaw) { importMode = mode }
+        if let kindRaw = defaults.string(forKey: "importOrganizeKind"), let kind = ImportOrganizeKind(rawValue: kindRaw) { importOrganizeKind = kind }
+        importSubfolderName = defaults.string(forKey: "importSubfolderName") ?? ""
+        lastImportSourceRootPath = defaults.string(forKey: "lastImportSourceRootPath")
         previewCache = Self.makePreviewCache(
             directory: URL(fileURLWithPath: resolvedCacheDirectory),
             limitMB: resolvedCacheLimit,
             store: store
         )
         refreshCacheSize()
-        Task { await reload(); await refreshMountedVolumes(); await seedDemoCatalogIfRequested() }
+        Task { await reload(); await refreshMountedVolumes(); refreshImportSources(); await seedDemoCatalogIfRequested() }
     }
 
     /// Dev/CI only (screenshot tour): with PHOTO_DEMO_SEED=1 and
@@ -255,45 +294,363 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - Ingest
+    // MARK: - Import (card -> review in Browse -> verified copy)
 
-    func scanFolderInPlace() {
-        guard let folder = pickFolder(prompt: "Scan Folder") else { return }
-        runScan(folderURL: folder, copyDestinationRoot: nil)
+    private static func loadStringArray(_ defaults: UserDefaults, key: String) -> [String] {
+        guard let raw = defaults.string(forKey: key), let data = raw.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        return decoded
     }
 
-    func copyIngestFromCard() {
-        guard let source = pickFolder(prompt: "Copy From") else { return }
-        guard let destination = pickFolder(prompt: "Copy To", createDirectories: true) else { return }
-        runScan(folderURL: source, copyDestinationRoot: destination)
+    private static func saveStringArray(_ values: [String], key: String) {
+        if let data = try? JSONEncoder().encode(values), let raw = String(data: data, encoding: .utf8) {
+            UserDefaults.standard.set(raw, forKey: key)
+        }
     }
 
-    private func runScan(folderURL: URL, copyDestinationRoot: URL?) {
-        isBusy = true
-        statusMessage = "Working on \(folderURL.path)…"
-        let store = self.store
+    var catalogName: String {
+        let url = URL(fileURLWithPath: catalogPath)
+        let parent = url.deletingLastPathComponent()
+        return parent.pathExtension == "photo" ? parent.lastPathComponent : url.lastPathComponent
+    }
+
+    var defaultCatalogPath: String {
+        applicationSupport.appendingPathComponent("catalog.sqlite3").path
+    }
+
+    var importOrganize: ImportOrganize {
+        switch importOrganizeKind {
+        case .none: return .none
+        case .byDate: return .byDate
+        case .subfolder: return .subfolder(importSubfolderName)
+        }
+    }
+
+    var importFilteredCandidates: [ImportCandidate] {
+        switch importFileTypeFilter {
+        case .all: return importCandidates
+        case .rawOnly: return importCandidates.filter { $0.kind.isRaw }
+        case .jpegOnly: return importCandidates.filter { !$0.kind.isRaw }
+        }
+    }
+
+    var importSelectedCandidates: [ImportCandidate] {
+        importCandidates.filter { importSelectedIDs.contains($0.id) }
+    }
+
+    var importSelectedBytes: Int64 {
+        importSelectedCandidates.reduce(Int64(0)) { $0 + $1.fileSize }
+    }
+
+    func refreshImportSources() {
         Task {
-            do {
-                let summary = try await Task.detached {
-                    try await IngestService.scan(
-                        folderURL: folderURL,
-                        copyDestinationRoot: copyDestinationRoot,
-                        store: store
-                    )
-                }.value
-                await reload()
-                var message = copyDestinationRoot == nil
-                    ? "Scanned \(summary.filesSeen) file(s); indexed \(summary.filesIndexed)."
-                    : "Copied \(summary.filesCopied) file(s); verified \(summary.filesVerified) by SHA-256; indexed \(summary.filesIndexed)."
-                if let firstError = summary.errors.first {
-                    message += " First problem: \(firstError)"
+            let volumes = VolumeIdentity.mountedCandidates()
+            let detected = await Task.detached {
+                volumes.map { candidate -> ImportSourceVolume in
+                    let root = URL(fileURLWithPath: candidate.rootPath)
+                    let dcim = FileManager.default.fileExists(atPath: root.appendingPathComponent("DCIM", isDirectory: true).path)
+                    let cardLike = candidate.isRemovable || dcim
+                    let count = cardLike ? IngestService.enumerateImages(in: root).count : nil
+                    return ImportSourceVolume(candidate: candidate, isRemovable: candidate.isRemovable, isCardLike: cardLike, photoCount: count)
                 }
-                statusMessage = message
-            } catch {
-                statusMessage = "Ingest failed: \(error.localizedDescription)"
+            }.value
+            importSources = detected.sorted { a, b in
+                if a.isCardLike != b.isCardLike { return a.isCardLike && !b.isCardLike }
+                return a.candidate.name < b.candidate.name
             }
+            if let last = lastImportSourceRootPath, importSources.contains(where: { $0.id == last }) {
+                selectedImportSourceRoot = last
+            } else if selectedImportSourceRoot == nil || !importSources.contains(where: { $0.id == selectedImportSourceRoot }) {
+                selectedImportSourceRoot = importSources.first(where: { $0.isCardLike })?.id ?? importSources.first?.id
+            }
+        }
+    }
+
+    func chooseImportSourceFolder() {
+        guard let folder = pickFolder(prompt: "Import From Folder") else { return }
+        let candidate = VolumeIdentity.candidate(forRoot: folder)
+        let source = ImportSourceVolume(
+            candidate: candidate, isRemovable: false, isCardLike: false,
+            photoCount: IngestService.enumerateImages(in: folder).count
+        )
+        if let existing = importSources.firstIndex(where: { $0.id == source.id }) {
+            importSources[existing] = source
+        } else {
+            importSources.insert(source, at: 0)
+        }
+        selectedImportSourceRoot = source.id
+        statusMessage = "Import source folder: \(folder.path)"
+    }
+
+    func chooseImportDestination() {
+        guard let folder = pickFolder(prompt: "Import Destination", createDirectories: true) else { return }
+        importDestinationPath = folder.path
+        rememberImportDestination(folder.path)
+    }
+
+    func rememberImportDestination(_ path: String) {
+        var history = importDestinationHistory.filter { $0 != path }
+        history.insert(path, at: 0)
+        importDestinationHistory = Array(history.prefix(5))
+        Self.saveStringArray(importDestinationHistory, key: "importDestinationHistory")
+    }
+
+    func beginImportReview() {
+        guard let rootPath = selectedImportSourceRoot else {
+            statusMessage = "Choose a card or folder to import from first."
+            return
+        }
+        if importMode == .copyToLibrary && importDestinationPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            statusMessage = "Choose a destination folder for the copied photos (or switch to Add in Place)."
+            return
+        }
+        let sourceURL = URL(fileURLWithPath: rootPath, isDirectory: true)
+        isBusy = true
+        statusMessage = "Scanning \(sourceURL.lastPathComponent) for photos…"
+        Task {
+            let scanned = await Task.detached { IngestService.scanCandidates(sourceURL: sourceURL) }.value
+            let catalogVolumeID = volumes.first { $0.rootPath == sourceURL.path }?.id
+            let byPath = Set(assets.map { "\($0.volumeID)|\($0.relativePath)" })
+            let byNameSize = Set(assets.map { "\($0.filename)|\($0.fileSize)" })
+            let candidates = scanned.map { candidate -> ImportCandidate in
+                var copy = candidate
+                let relative = VolumeIdentity.relativePath(from: sourceURL, to: candidate.url)
+                let pathKey = catalogVolumeID.map { "\($0)|\(relative)" }
+                copy.alreadyImported = (pathKey.map { byPath.contains($0) } ?? false)
+                    || byNameSize.contains("\(candidate.filename)|\(candidate.fileSize)")
+                return copy
+            }
+            importCandidates = candidates
+            importSelectedIDs = Set(candidates.map(\.id))
+            importThumbnailCache.removeAll()
+            importSourceLabel = sourceURL.lastPathComponent.isEmpty ? sourceURL.path : sourceURL.lastPathComponent
+            isImportReview = true
+            lastImportSourceRootPath = rootPath
+            UserDefaults.standard.set(rootPath, forKey: "lastImportSourceRootPath")
+            if importMode == .copyToLibrary { rememberImportDestination(importDestinationPath) }
+            pendingSection = .browse
+            isBusy = false
+            statusMessage = candidates.isEmpty
+                ? "No supported photos found on \(importSourceLabel)."
+                : "Import review: \(candidates.count) photo(s) found on \(importSourceLabel). Select, then copy."
+        }
+    }
+
+    func importThumbnail(for candidate: ImportCandidate) -> NSImage? {
+        if let cached = importThumbnailCache[candidate.id] { return cached }
+        guard let cgImage = BrowsePipeline.thumbnail(url: candidate.url, maxPixelSize: 320) else { return nil }
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        importThumbnailCache[candidate.id] = image
+        return image
+    }
+
+    func toggleImportSelection(_ candidate: ImportCandidate) {
+        if importSelectedIDs.contains(candidate.id) {
+            importSelectedIDs.remove(candidate.id)
+        } else {
+            importSelectedIDs.insert(candidate.id)
+        }
+    }
+
+    func selectAllImportCandidates() { importSelectedIDs = Set(importFilteredCandidates.map(\.id)) }
+    func deselectAllImportCandidates() { importSelectedIDs.removeAll() }
+
+    func deselectAlreadyImported() {
+        for candidate in importCandidates where candidate.alreadyImported {
+            importSelectedIDs.remove(candidate.id)
+        }
+    }
+
+    func exitImportReview() {
+        isImportReview = false
+        importCandidates = []
+        importSelectedIDs = []
+        importThumbnailCache.removeAll()
+    }
+
+    func cancelImport() {
+        importBox.cancel()
+        statusMessage = "Cancelling import after the current file…"
+    }
+
+    func performImportCopy() {
+        let selected = importSelectedCandidates
+        guard !selected.isEmpty else {
+            statusMessage = "Select at least one photo to import."
+            return
+        }
+        if importMode == .copyToLibrary && importDestinationPath.isEmpty {
+            statusMessage = "Choose a destination folder first."
+            return
+        }
+        isBusy = true
+        isImporting = true
+        importTotal = selected.count
+        importCompleted = 0
+        importBox.reset()
+        let destination = importMode == .copyToLibrary ? URL(fileURLWithPath: importDestinationPath, isDirectory: true) : nil
+        let organize = importOrganize
+        let mode = importMode
+        let ids = importSelectedIDs
+        let all = importCandidates
+        let store = self.store
+        Task { @MainActor in
+            let box = importBox
+            let work = Task.detached {
+                let report = try? await IngestService.importCopy(
+                    candidates: all,
+                    selectedIDs: ids,
+                    destinationRoot: destination,
+                    organize: organize,
+                    mode: mode,
+                    store: store,
+                    progress: { done, _ in box.update(completed: done) },
+                    isCancelled: { box.isCancelled }
+                )
+                box.finish()
+                return report
+            }
+            async let reportAsync = work.value
+            while !box.isFinished {
+                importCompleted = box.completed
+                try? await Task.sleep(for: .milliseconds(120))
+            }
+            let report = await reportAsync
+            isImporting = false
+            isBusy = false
+            exitImportReview()
+            await reload()
+            guard let report else {
+                statusMessage = "Import failed before completing. Check the destination is writable."
+                return
+            }
+            if let firstID = report.newAssetIDs.first, let asset = assets.first(where: { $0.id == firstID }) {
+                select(asset)
+                selectionIDs = Set(report.newAssetIDs)
+            }
+            var message = mode == .copyToLibrary
+                ? "Import finished: \(report.copied) copied+verified, \(report.skippedExistingVerified) already at destination (verified), \(report.skippedDifferentAtDestination) skipped (different file there), \(report.failed) failed."
+                : "Added in place: \(report.indexedInPlace) indexed, \(report.failed) failed."
+            if report.cancelled { message += " Cancelled by user; processed files remain imported." }
+            if let firstError = report.errors.first { message += " First problem: \(firstError)" }
+            statusMessage = message
+            if goToCullAfterImport && !report.newAssetIDs.isEmpty {
+                pendingSection = .cull
+            }
+        }
+    }
+
+    // MARK: - Catalog manager
+
+    func createCatalog() {
+        guard let parent = pickFolder(prompt: "Create Catalog In", createDirectories: true) else { return }
+        guard let name = promptText(title: "New Catalog", message: "Name for the catalog package folder:", initial: "My Catalog") else { return }
+        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        let package = parent.appendingPathComponent("\(clean.isEmpty ? "Catalog" : clean).photo", isDirectory: true)
+        let dbURL = package.appendingPathComponent("catalog.sqlite3")
+        if FileManager.default.fileExists(atPath: dbURL.path) {
+            guard confirmAction(title: "Catalog Exists", message: "\(package.lastPathComponent) already contains a catalog. Open it instead of creating a new one?") else { return }
+        }
+        try? FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        switchCatalog(to: dbURL)
+    }
+
+    func openCatalog() {
+        guard let picked = pickCatalogLocation() else { return }
+        openCatalog(at: picked.path)
+    }
+
+    func openCatalog(at path: String) {
+        let dbURL = CatalogStore.databaseURL(forCatalogLocation: URL(fileURLWithPath: path))
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: dbURL.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+            statusMessage = "No catalog database found at \(path). Choose a .photo catalog package or a catalog.sqlite3 file."
+            return
+        }
+        switchCatalog(to: dbURL)
+    }
+
+    func useDefaultCatalog() {
+        switchCatalog(to: URL(fileURLWithPath: defaultCatalogPath))
+    }
+
+    private func switchCatalog(to dbURL: URL) {
+        guard !isBusy else { return }
+        isBusy = true
+        exitImportReview()
+        Task { @MainActor in
+            let oldPath = catalogPath
+            await store.close()
+            guard let opened = try? CatalogStore(url: dbURL) else {
+                if let reopened = try? CatalogStore(url: URL(fileURLWithPath: oldPath)) {
+                    store = reopened
+                    previewCache = Self.makePreviewCache(directory: URL(fileURLWithPath: cacheDirectoryPath), limitMB: cacheLimitMB, store: reopened)
+                    await reload()
+                }
+                statusMessage = "Could not open the catalog at \(dbURL.path). Kept the current catalog."
+                isBusy = false
+                return
+            }
+            store = opened
+            catalogPath = dbURL.path
+            previewCache = Self.makePreviewCache(directory: URL(fileURLWithPath: cacheDirectoryPath), limitMB: cacheLimitMB, store: opened)
+            UserDefaults.standard.set(dbURL.path, forKey: "currentCatalogPath")
+            rememberCatalog(dbURL)
+            selectedAssetID = nil
+            selectionIDs = []
+            thumbnailCache.removeAll()
+            importThumbnailCache.removeAll()
+            metadataDraft = PhotoMetadata()
+            adjustmentsDraft = Adjustments()
+            refineImageData = nil
+            await reload()
+            await refreshMountedVolumes()
+            refreshImportSources()
+            statusMessage = "Catalog opened: \(catalogName) — \(assets.count) photo(s)."
             isBusy = false
         }
+    }
+
+    private func rememberCatalog(_ dbURL: URL) {
+        let path = dbURL.path
+        var recents = recentCatalogPaths.filter { $0 != path }
+        recents.insert(path, at: 0)
+        recentCatalogPaths = Array(recents.prefix(5))
+        Self.saveStringArray(recentCatalogPaths, key: "recentCatalogPaths")
+    }
+
+    private func pickCatalogLocation() -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Open"
+        panel.message = "Choose a PHOTO catalog package (.photo) or a catalog.sqlite3 file"
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    private func promptText(title: String, message: String, initial: String) -> String? {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        let field = NSTextField(string: initial)
+        field.frame = NSRect(x: 0, y: 0, width: 320, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        return field.stringValue
+    }
+
+    private func confirmAction(title: String, message: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = message
+        alert.addButton(withTitle: "Open Existing")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     // MARK: - Metadata

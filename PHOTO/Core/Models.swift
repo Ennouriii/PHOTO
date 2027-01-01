@@ -416,7 +416,7 @@ public struct RelinkCandidateRecord: Identifiable, Codable, Equatable, Sendable 
 }
 
 public enum WorkflowSection: String, CaseIterable, Identifiable, Sendable {
-    case ingest = "01 Ingest"
+    case ingest = "01 Import"
     case browse = "02 Browse"
     case cull = "03 Cull"
     case refine = "03.1 Refine"
@@ -428,7 +428,7 @@ public enum WorkflowSection: String, CaseIterable, Identifiable, Sendable {
 
     public var systemImage: String {
         switch self {
-        case .ingest: return "square.and.arrow.down"
+        case .ingest: return "tray.and.arrow.down"
         case .browse: return "photo.on.rectangle.angled"
         case .cull: return "star"
         case .refine: return "slider.horizontal.3"
@@ -445,7 +445,7 @@ public enum WorkflowSection: String, CaseIterable, Identifiable, Sendable {
 extension WorkflowSection {
     public static func fromCommandLineName(_ name: String?) -> WorkflowSection? {
         switch name?.lowercased() {
-        case "ingest": return .ingest
+        case "ingest", "import": return .ingest
         case "browse": return .browse
         case "cull": return .cull
         case "refine": return .refine

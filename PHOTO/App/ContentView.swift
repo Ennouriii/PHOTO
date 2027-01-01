@@ -32,6 +32,12 @@ struct ContentView: View {
                 statusBar
             }
             .searchable(text: $searchText, prompt: "Filename, make or model")
+            .onChange(of: state.pendingSection) { _, newValue in
+                if let newValue {
+                    section = newValue
+                    state.pendingSection = nil
+                }
+            }
             .frame(minWidth: 760, minHeight: 540)
         }
     }
@@ -87,6 +93,14 @@ private func byteString(_ bytes: Int64?) -> String {
     return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
 }
 
+private func sourceDetail(_ source: ImportSourceVolume) -> String {
+    var parts: [String] = []
+    if let count = source.photoCount { parts.append("\(count) photo(s) found") }
+    if let total = source.candidate.totalBytes { parts.append("\(byteString(total)) total") }
+    if let free = source.candidate.freeBytes { parts.append("\(byteString(free)) free") }
+    return parts.isEmpty ? "—" : parts.joined(separator: " · ")
+}
+
 private func optionalTextBinding(
     get: @escaping () -> String?,
     set: @escaping (String?) -> Void
@@ -105,6 +119,9 @@ private struct BrowseSectionView: View {
     let cullMode: Bool
 
     var body: some View {
+        if state.isImportReview {
+            ImportReviewView(state: state)
+        } else {
         HSplitView {
             ScrollView {
                 if assets.isEmpty {
@@ -114,7 +131,7 @@ private struct BrowseSectionView: View {
                             .foregroundStyle(.secondary)
                         Text("No photos in the catalog yet.")
                             .foregroundStyle(.secondary)
-                        Text("Use 01 Ingest to scan a folder on a volume in place, or copy-ingest from a card.")
+                        Text("Use 01 Import: choose a card and a destination, review the photos in Browse, then copy the selected ones into your library.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
@@ -157,6 +174,7 @@ private struct BrowseSectionView: View {
 
             InspectorView(state: state, cullMode: cullMode)
                 .frame(minWidth: 270, idealWidth: 300, maxWidth: 360)
+        }
         }
     }
 }
@@ -395,15 +413,96 @@ private struct IngestSectionView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("Ingest copies or indexes originals without moving them. Scan-in-place indexes files where they are; copy-ingest verifies every copied file by SHA-256 before indexing it.")
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Import").font(.title2.bold())
+                        .onAppear { state.refreshImportSources() }
+                    Spacer()
+                    Text("Catalog: \(state.catalogName)")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Button("Manage Catalog…") { state.pendingSection = .settings }
+                }
+                Text("Select a card, review its photos in Browse, then copy the selected ones to your library. Originals on the card are never moved or deleted.")
                     .foregroundStyle(.secondary)
 
+                Text("Source — card or volume").font(.headline)
+                if state.importSources.isEmpty {
+                    Text("No volumes detected. Insert a card or SSD, then refresh.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(state.importSources) { source in
+                        Button { state.selectedImportSourceRoot = source.id } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: source.isCardLike ? "sdcard" : (source.candidate.filesystemType == "internal" ? "internaldrive" : "externaldrive"))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: 6) {
+                                        Text(source.candidate.name).fontWeight(.medium)
+                                        if source.isCardLike {
+                                            Text("CARD").font(.caption2.bold())
+                                                .padding(.horizontal, 5).padding(.vertical, 1)
+                                                .background(Color.accentColor.opacity(0.2), in: RoundedRectangle(cornerRadius: 4))
+                                        }
+                                    }
+                                    Text(source.candidate.rootPath).font(.caption).foregroundStyle(.secondary)
+                                    Text(sourceDetail(source)).font(.caption).foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                if state.selectedImportSourceRoot == source.id {
+                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.accentColor)
+                                }
+                            }
+                            .padding(8)
+                            .background(state.selectedImportSourceRoot == source.id ? Color.accentColor.opacity(0.12) : Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
                 HStack(spacing: 10) {
-                    Button("Scan Folder in Place…") { state.scanFolderInPlace() }
-                        .buttonStyle(.borderedProminent)
-                    Button("Copy-Ingest from Card…") { state.copyIngestFromCard() }
+                    Button("Custom Folder…") { state.chooseImportSourceFolder() }
+                    Button("Refresh Volumes") { state.refreshImportSources() }
                     Button("Refresh Volume Status") { Task { await state.refreshMountedVolumes() } }
                 }
+
+                Text("Destination").font(.headline)
+                Picker("Mode", selection: $state.importMode) {
+                    ForEach(ImportMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented).frame(maxWidth: 420)
+                if state.importMode == .copyToLibrary {
+                    HStack(spacing: 10) {
+                        TextField("Destination folder (SSD or any folder)", text: $state.importDestinationPath)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 520)
+                        Button("Choose…") { state.chooseImportDestination() }
+                        if !state.importDestinationHistory.isEmpty {
+                            Menu("Recent") {
+                                ForEach(state.importDestinationHistory, id: \.self) { path in
+                                    Button(path) { state.importDestinationPath = path }
+                                }
+                            }
+                        }
+                    }
+                    Picker("Organize into", selection: $state.importOrganizeKind) {
+                        ForEach(ImportOrganizeKind.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented).frame(maxWidth: 560)
+                    if state.importOrganizeKind == .subfolder {
+                        TextField("Subfolder name", text: $state.importSubfolderName)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(maxWidth: 320)
+                    }
+                    Text("The last destination is remembered for next time.")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("Add in Place indexes the selected files where they already are. No destination folder is needed.")
+                        .foregroundStyle(.secondary)
+                }
+                Toggle("Open Cull after import", isOn: $state.goToCullAfterImport)
+
+                Button("Review Photos in Browse…") { state.beginImportReview() }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(state.isBusy || state.selectedImportSourceRoot == nil || (state.importMode == .copyToLibrary && state.importDestinationPath.isEmpty))
+                Text("Review uses embedded previews only — RAW files are not full-decoded while you select.")
+                    .font(.caption).foregroundStyle(.secondary)
 
                 Divider()
                 Text("Volumes").font(.headline)
@@ -668,8 +767,8 @@ private struct ExportSectionView: View {
                     Text("Last export").font(.subheadline.bold())
                     ForEach(report.results) { result in
                         HStack(spacing: 8) {
-                            Image(systemName: result.status == "completed" ? "checkmark.circle" : "exclamationmark.triangle")
-                                .foregroundStyle(result.status == "completed" ? Color.green : Color.orange)
+                            Image(systemName: result.status == "exported" ? "checkmark.circle" : "exclamationmark.triangle")
+                                .foregroundStyle(result.status == "exported" ? Color.green : Color.orange)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(result.filename).fontWeight(.medium)
                                 Text("\(result.status) — \(result.message)")
@@ -706,6 +805,136 @@ private struct ExportSectionView: View {
 
 // MARK: - Settings
 
+// MARK: - Import review (Browse during import)
+
+private struct ImportReviewView: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Import Review — \(state.importSourceLabel)").font(.headline)
+                    Spacer()
+                    Button("Exit Review") { state.exitImportReview() }
+                }
+                Picker("Photos", selection: $state.importFileTypeFilter) {
+                    ForEach(ImportFileTypeFilter.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented).frame(maxWidth: 420)
+                HStack(spacing: 8) {
+                    Button("Select All Shown") { state.selectAllImportCandidates() }
+                    Button("Select None") { state.deselectAllImportCandidates() }
+                    Button("Deselect Already Imported") { state.deselectAlreadyImported() }
+                    Spacer()
+                    Text("\(state.importSelectedIDs.count) of \(state.importCandidates.count) selected · \(byteString(state.importSelectedBytes))")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(12)
+            Divider()
+            ScrollView {
+                if state.importFilteredCandidates.isEmpty {
+                    Text("No photos match this filter on \(state.importSourceLabel).")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 200)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 14) {
+                        ForEach(state.importFilteredCandidates) { candidate in
+                            ImportCandidateCell(state: state, candidate: candidate, isSelected: state.importSelectedIDs.contains(candidate.id))
+                        }
+                    }
+                    .padding(12)
+                }
+            }
+            Divider()
+            HStack(spacing: 12) {
+                if state.importMode == .copyToLibrary {
+                    Text("To: \(state.importDestinationPath) · \(organizeSummary)")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                } else {
+                    Text("Add in Place — files stay where they are; only catalog references are added.")
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+                if state.isImporting {
+                    ProgressView(value: Double(state.importCompleted), total: Double(max(state.importTotal, 1)))
+                        .frame(width: 160)
+                    Text("\(state.importCompleted)/\(state.importTotal)")
+                    Button("Cancel", role: .destructive) { state.cancelImport() }
+                }
+                Button(state.importMode == .copyToLibrary ? "Copy \(state.importSelectedIDs.count) Photos" : "Add \(state.importSelectedIDs.count) Photos") {
+                    state.performImportCopy()
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(state.importSelectedIDs.isEmpty || state.isImporting)
+            }
+            .padding(12)
+        }
+    }
+
+    private var organizeSummary: String {
+        switch state.importOrganizeKind {
+        case .none: return "destination folder only"
+        case .byDate: return "date folders"
+        case .subfolder: return "subfolder '\(state.importSubfolderName)'"
+        }
+    }
+}
+
+private struct ImportCandidateCell: View {
+    @ObservedObject var state: AppState
+    let candidate: ImportCandidate
+    let isSelected: Bool
+    @State private var image: NSImage?
+
+    var body: some View {
+        Button { state.toggleImportSelection(candidate) } label: {
+            VStack(spacing: 4) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .controlBackgroundColor))
+                    if let image {
+                        Image(nsImage: image).resizable().scaledToFill()
+                    } else {
+                        Image(systemName: "photo").font(.title3).foregroundStyle(.secondary)
+                    }
+                    VStack {
+                        HStack {
+                            Image(systemName: isSelected ? "checkmark.square.fill" : "square")
+                                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                            Spacer()
+                            Text(candidate.kind.isRaw ? "RAW" : candidate.fileExtension.uppercased())
+                                .font(.caption2.bold())
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Color.black.opacity(0.55), in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        Spacer()
+                        if candidate.alreadyImported {
+                            HStack {
+                                Label("Already Imported", systemImage: "checkmark.circle.fill")
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(Color.green.opacity(0.85), in: Capsule())
+                                    .foregroundStyle(.white)
+                                Spacer()
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(height: 120)
+                .clipped()
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 2))
+                Text(candidate.filename).font(.caption).lineLimit(1)
+                Text(byteString(candidate.fileSize)).font(.caption2).foregroundStyle(.secondary)
+            }
+        }
+        .buttonStyle(.plain)
+        .task { if image == nil { image = state.importThumbnail(for: candidate) } }
+    }
+}
+
 private struct SettingsSectionView: View {
     @ObservedObject var state: AppState
 
@@ -719,6 +948,24 @@ private struct SettingsSectionView: View {
                 Text("Catalog").font(.headline)
                 LabeledContent("Database", value: state.catalogPath)
                     .font(.callout)
+                LabeledContent("Catalog", value: state.catalogName)
+                HStack(spacing: 10) {
+                    Button("Create New Catalog…") { state.createCatalog() }
+                    Button("Open Catalog…") { state.openCatalog() }
+                    Button("Use Default Catalog") { state.useDefaultCatalog() }
+                        .disabled(state.catalogPath == state.defaultCatalogPath)
+                }
+                if !state.recentCatalogPaths.isEmpty {
+                    HStack(spacing: 8) {
+                        Text("Recent catalogs:").font(.caption).foregroundStyle(.secondary)
+                        ForEach(state.recentCatalogPaths, id: \.self) { path in
+                            Button(URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent) {
+                                state.openCatalog(at: path)
+                            }
+                            .buttonStyle(.link).font(.caption)
+                        }
+                    }
+                }
                 HStack(spacing: 10) {
                     Button("Verify Integrity") { state.checkIntegrity() }
                     Button("Back Up Catalog…") { state.backupCatalog() }

@@ -7,6 +7,7 @@ public struct VolumeCandidate: Equatable, Sendable {
     public var filesystemType: String?
     public var totalBytes: Int64?
     public var freeBytes: Int64?
+    public var isRemovable: Bool
 
     public init(
         volumeUUID: String?,
@@ -14,7 +15,8 @@ public struct VolumeCandidate: Equatable, Sendable {
         rootPath: String,
         filesystemType: String? = nil,
         totalBytes: Int64? = nil,
-        freeBytes: Int64? = nil
+        freeBytes: Int64? = nil,
+        isRemovable: Bool = false
     ) {
         self.volumeUUID = volumeUUID
         self.name = name
@@ -22,6 +24,7 @@ public struct VolumeCandidate: Equatable, Sendable {
         self.filesystemType = filesystemType
         self.totalBytes = totalBytes
         self.freeBytes = freeBytes
+        self.isRemovable = isRemovable
     }
 }
 
@@ -51,6 +54,7 @@ public enum VolumeIdentity {
             .volumeTotalCapacityKey,
             .volumeAvailableCapacityKey,
             .volumeIsInternalKey,
+            .volumeIsRemovableKey,
         ])
 
         let uuid: String? = {
@@ -76,7 +80,8 @@ public enum VolumeIdentity {
             rootPath: root.path,
             filesystemType: isInternal ? "internal" : nil,
             totalBytes: values?.volumeTotalCapacity.map(Int64.init),
-            freeBytes: values?.volumeAvailableCapacity.map(Int64.init)
+            freeBytes: values?.volumeAvailableCapacity.map(Int64.init),
+            isRemovable: values?.volumeIsRemovable ?? false
         )
     }
 

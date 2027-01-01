@@ -78,13 +78,25 @@ library behind a benchmark gate; the app falls back cleanly if it is absent.
 
 | Section | What it does |
 |---|---|
-| 01 Ingest | Scan a folder in place, or copy-ingest from a card with SHA-256 verification. Volumes are registered automatically. |
+| 01 Import | Lightroom-style import: pick the card itself as the source, choose a destination SSD folder (remembered), review/select photos in Browse, then copy the selected ones with SHA-256 verification. Add-in-Place mode indexes files where they are. |
 | 02 Browse | Contact sheet of embedded previews with search (filename, camera make/model). |
 | 03 Cull | Stars, pick/reject flags and colour labels. Picks live in the catalog (XMP has no pick flag — same as Lightroom); stars/reject/labels round-trip through XMP. |
 | 03.1 Refine | Full-decode adjustments: exposure, white balance, tone, sharpness and noise reduction, rendered by `CIRAWFilter`. Stored in the catalog per photo. |
 | 04 Metadata | Caption, headline, creator, copyright, keywords (flat + hierarchical), GPS. Unknown XMP fields and unknown colour labels from other tools are preserved verbatim. |
 | 05 Export & Delivery | Preset-driven verified JPEG export (size cap, quality floor, dimensions, filename templates), with progress and cancellation. |
 | Settings | Preview-cache controls, catalog backup/integrity check, camera-body registry, RAW resource packs (ICC/DCP/JSON/XMP/TXT ≤ 50 MB, licence + subject required, SHA-256 recorded), diagnostics. |
+
+## What's new in 1.2
+
+- **Lightroom-style import.** Pick the card itself as the source — no folder
+  drilling — choose a destination once (remembered, with recents), then review
+  and select photos in Browse before anything is copied. Copies are SHA-256
+  verified; duplicates are detected and never overwritten.
+- **Catalog manager.** Create and switch between catalogs (`.photo` packages)
+  from Settings — one catalog per assignment, client or trip.
+- **New app icon** and consistent module icons across the sidebar.
+
+See [`docs/18-v12-import.md`](docs/18-v12-import.md).
 
 ## What's new in 1.1
 
@@ -136,7 +148,7 @@ xcodebuild test -project PHOTO.xcodeproj -scheme PHOTO \
 ```
 
 CI (GitHub Actions, `macos-15` arm64) runs the Rust tests, the full Swift suite
-(34 tests), a launch screenshot smoke test, section screenshots, and DMG
+(38 tests), a launch screenshot smoke test, section screenshots, and DMG
 packaging on every push. Pushing a `v*` tag builds again and publishes a GitHub
 Release with the DMG attached.
 
@@ -147,7 +159,7 @@ Section screenshots in this README are refreshed automatically by
 
 ## Status
 
-v1.1.0 — see `docs/17-v11-status.md` for per-milestone evidence and the honest
+v1.2.0 — see `docs/18-v12-import.md` (import redesign) and `docs/17-v11-status.md` (v1.1) for per-milestone evidence and the honest
 limitations carried forward (LibRaw adapter gated/deferred behind the Apple RAW
 engine, EXIF carry-over for JPEG sources, extended-XMP refusal on rewrite,
 ad-hoc signing pending Developer ID enrolment).
