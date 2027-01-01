@@ -132,7 +132,30 @@ public enum BrowsePipeline {
 
     /// Embedded-preview thumbnail extraction. This intentionally uses
     /// `CreateThumbnail...Always`, never a full sensor decode.
+    /// Embedded-preview extraction only: returns the preview stored in the
+    /// file, or nil when the file carries none. Never triggers a full decode
+    /// (no Photo Mechanic contact sheet may decode every RAW on open).
+    public static func embeddedPreview(url: URL, maxPixelSize: Int) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: false,
+            kCGImageSourceCreateThumbnailFromImageIfAbsent: false,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            kCGImageSourceShouldCacheImmediately: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
     public static func thumbnail(url: URL, maxPixelSize: Int) -> CGImage? {
+        if let preview = embeddedPreview(url: url, maxPixelSize: maxPixelSize) {
+            return preview
+        }
+        // RAW files without an embedded preview return nil here rather than
+        // full-decoding during browsing; Refine is the only place that may
+        // decode them. Other formats have no separate development step, so
+        // a bounded thumbnail render is the fast path.
+        guard !AssetKind.fromExtension(url.pathExtension).isRaw else { return nil }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,

@@ -139,7 +139,7 @@ jobs:
               echo "### Unit-test diagnostics"
               echo ""
               echo '```text'
-              grep -nE "error:|PHOTOTests|TEST FAILED|TEST SUCCEEDED|Executed [0-9]+ test|dyld|Library not loaded|Symbol not found|Fatal error|failed" "$OUT/unit-tests.txt" | tail -120 || true
+              grep -nE "error:|PHOTOTests|TEST FAILED|TEST SUCCEEDED|Executed [0-9]+ test|dyld|Library not loaded|Symbol not found|Fatal error|failed|PHOTO benchmarks|ingest scan|thumbnail burst|catalog close|export 24" "$OUT/unit-tests.txt" | tail -120 || true
               echo '```'
               echo ""
               echo "### Unit-test log tail"
@@ -148,7 +148,36 @@ jobs:
               tail -n 80 "$OUT/unit-tests.txt" || true
               echo '```'
             fi
+            BENCH_FILE=""
+            for candidate in "$RUNNER_TEMP/photo-benchmarks.txt" "${TMPDIR:-}/photo-benchmarks.txt"; do
+              if [[ -n "$candidate" &&candidate != "/photo-benchmarks.txt" && -f "$candidate" ]]; then BENCH_FILE="$candidate"; break; fi
+            done
+            if [[ -n "$BENCH_FILE" ]]; then
+              echo ""
+              echo "### Benchmarks (file)"
+              echo ""
+              echo '```text'
+              cat "$BENCH_FILE"
+              echo '```'
+            fi
+            if [[ -f "$OUT/unit-tests.txt" ]]; then
+              BENCH_LINES=$(grep -E "PHOTO benchmarks|ingest scan|thumbnail burst|catalog close|export 24" "$OUT/unit-tests.txt" || true)
+              if [[ -n "$BENCH_LINES" ]]; then
+                echo ""
+                echo "### Benchmarks (test log)"
+                echo ""
+                echo '```text'
+                echo "$BENCH_LINES"
+                echo '```'
+              fi
+            fi
           } > "$DIAGNOSTICS"
+          for candidate in "$RUNNER_TEMP/photo-benchmarks.txt" "${TMPDIR:-}/photo-benchmarks.txt"; do
+            if [[ -n "$candidate" &&candidate != "/photo-benchmarks.txt" && -f "$candidate" ]]; then
+              { echo "### Benchmarks"; echo ""; echo '```text'; cat "$candidate"; echo '```'; echo ""; echo "---"; echo ""; cat "$DIAGNOSTICS"; } > "$DIAGNOSTICS.head" && mv "$DIAGNOSTICS.head" "$DIAGNOSTICS"
+              break
+            fi
+          done
           cat "$DIAGNOSTICS" >> "$GITHUB_STEP_SUMMARY"
           BODY=$(cat "$DIAGNOSTICS")
           gh api --method POST "repos/${{ github.repository }}/check-runs" \
@@ -159,3 +188,24 @@ jobs:
             -f 'output[title]=PHOTO M1 diagnostics' \
             -f "output[summary]=$BODY" \
             >/dev/null 2>&1 || echo "warning: could not publish diagnostics check run"
+      - name: Benchmark report
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/photo-benchmarks.txt" ]]; then
+            {
+              echo "### Benchmarks"
+              echo ""
+              echo '```text'
+              cat "$RUNNER_TEMP/photo-benchmarks.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: LibRaw availability probe (informational)
+        if: always()
+        run: |
+          {
+            echo "### LibRaw probe"
+            echo ""
+            if command -v libraw >/dev/null 2>&1; then echo "libraw CLI present"; else echo "libraw CLI not installed (expected — Apple RAW engine is the v1.x path; see docs/15-libraw-evaluation.md)"; fi
+            brew list --versions libraw 2>/dev/null || echo "libraw not installed via Homebrew"
+          } >> "$GITHUB_STEP_SUMMARY" || true

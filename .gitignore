@@ -10,3 +10,7 @@ Rust/photocore/target/
 
 # macOS metadata
 .DS_Store
+
+# Downloaded development fixtures — never commit photographs (v1.1 §9)
+PHOTO-fixtures/
+fixtures-download/

@@ -119,6 +119,15 @@ private struct BrowseSectionView: View {
                     }
                     .frame(maxWidth: .infinity, minHeight: 280)
                 } else {
+                    if !state.selectionIDs.isEmpty {
+                        HStack(spacing: 10) {
+                            Text("\(state.selectionIDs.count) in batch").font(.caption.bold())
+                            Button("Clear Batch") { state.clearBatchSelection() }
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 8)
+                    }
                     LazyVGrid(
                         columns: [GridItem(.adaptive(minimum: cullMode ? 190 : 150), spacing: 12)],
                         spacing: 14
@@ -127,10 +136,16 @@ private struct BrowseSectionView: View {
                             AssetCell(
                                 asset: asset,
                                 isSelected: state.selectedAssetID == asset.id,
+                                isInBatch: state.selectionIDs.contains(asset.id),
                                 image: state.thumbnail(for: asset),
                                 available: state.isAvailable(asset)
                             )
                             .onTapGesture { state.select(asset) }
+                            .contextMenu {
+                                Button(state.selectionIDs.contains(asset.id) ? "Remove from Batch" : "Add to Batch") {
+                                    state.toggleBatchSelection(asset)
+                                }
+                            }
                         }
                     }
                     .padding(12)
@@ -147,6 +162,7 @@ private struct BrowseSectionView: View {
 private struct AssetCell: View {
     let asset: AssetRecord
     let isSelected: Bool
+    let isInBatch: Bool
     let image: NSImage?
     let available: Bool
 
@@ -175,6 +191,17 @@ private struct AssetCell: View {
                             .foregroundStyle(.white)
                             .padding(6)
                             .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+                if isInBatch {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            Image(systemName: "checkmark.circle.fill")
+                                .foregroundStyle(.white, Color.green)
+                                .padding(6)
+                        }
+                        Spacer()
                     }
                 }
             }
@@ -301,6 +328,22 @@ private struct MetadataFieldsView: View {
                 }
             }
 
+            Divider()
+            Text("Batch (\(state.selectionIDs.count) selected)").font(.headline)
+            Text("Applies to every photo in the batch. Offline volumes are queued in the catalog and written on reconnect — nothing is lost.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Button("★5 All") { state.applyBatchMetadata(PhotoMetadata(rating: 5)) }
+                Button("Pick All") { state.applyBatchMetadata(PhotoMetadata(flag: .pick)) }
+                Button("Reject All") { state.applyBatchMetadata(PhotoMetadata(flag: .reject)) }
+                Button("Unrate All") { state.applyBatchMetadata(PhotoMetadata(rating: 0)) }
+            }
+            Button("Apply Draft Rating/Flag/Label to Batch") {
+                state.applyBatchMetadata(PhotoMetadata(keywords: draft.keywords, rating: draft.rating, flag: draft.flag, colourLabel: draft.colourLabel))
+            }
+            .disabled(state.selectionIDs.isEmpty)
+
             if draft.colourLabel == nil, let raw = draft.externalLabelRaw {
                 captionField("External label (preserved verbatim)", keyPath: \.externalLabelRaw)
                     .help("Unknown label '\(raw)' from another tool; saved back unchanged unless you pick a label above.")
@@ -357,6 +400,7 @@ private struct IngestSectionView: View {
                     Button("Scan Folder in Place…") { state.scanFolderInPlace() }
                         .buttonStyle(.borderedProminent)
                     Button("Copy-Ingest from Card…") { state.copyIngestFromCard() }
+                    Button("Refresh Volume Status") { Task { await state.refreshMountedVolumes() } }
                 }
 
                 Divider()
@@ -587,17 +631,35 @@ private struct ExportSectionView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Button("Choose Folder…") {
-                        destinationURL = state.pickFolder(prompt: "Export Here", createDirectories: true)
+                        if let picked = state.pickFolder(prompt: "Export Here", createDirectories: true) {
+                            destinationURL = picked
+                            UserDefaults.standard.set(picked.path, forKey: "exportDestinationPath")
+                        }
                     }
                 }
 
-                Button("Export Selected Photo") {
+                TextField("Filename template (optional)", text: $state.exportFilenameTemplate)
+                    .frame(maxWidth: 420)
+                Text("Tokens: {name} original name, {seq} 0001…, {date} YYYY-MM-DD, {ext} jpg. Blank keeps original filenames.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                if state.isExporting {
+                    HStack(spacing: 10) {
+                        ProgressView(value: Double(state.exportCompleted), total: Double(max(state.exportTotal, 1)))
+                            .frame(maxWidth: 300)
+                        Text("\(state.exportCompleted) of \(state.exportTotal)")
+                        Button("Cancel Export", role: .destructive) { state.cancelExport() }
+                    }
+                }
+
+                Button(state.batchAssets.isEmpty ? "Export Selected Photo" : "Export \(state.batchAssets.count) Photos") {
                     if let preset = selectedPreset, let destination = destinationURL {
                         state.exportSelected(preset: preset, destination: destination)
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(state.selectedAsset == nil || selectedPreset == nil || destinationURL == nil)
+                .disabled((state.selectedAsset == nil && state.batchAssets.isEmpty) || selectedPreset == nil || destinationURL == nil || state.isExporting)
 
                 if let report = state.exportReport {
                     Divider()
@@ -618,7 +680,12 @@ private struct ExportSectionView: View {
             }
             .padding(16)
             .frame(maxWidth: 680, alignment: .leading)
-            .onAppear { if selectedPresetID == nil { selectedPresetID = state.exportPresets.first?.id } }
+            .onAppear {
+                if selectedPresetID == nil { selectedPresetID = state.exportPresets.first?.id }
+                if destinationURL == nil, let saved = UserDefaults.standard.string(forKey: "exportDestinationPath") {
+                    destinationURL = URL(fileURLWithPath: saved)
+                }
+            }
         }
     }
 
@@ -659,6 +726,26 @@ private struct SettingsSectionView: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+
+                Divider()
+                Text("Preview cache").font(.headline)
+                Text("Persistent embedded-preview cache: previously browsed assignments reopen without regenerating previews, and previews stay available while a volume is disconnected. The cache never replaces originals.")
+                    .foregroundStyle(.secondary)
+                LabeledContent("Directory", value: state.cacheDirectoryPath)
+                LabeledContent("Size on disk", value: byteString(state.cacheSizeBytes))
+                HStack(spacing: 8) {
+                    TextField("Limit (MB, 0 = unlimited)", value: $state.cacheLimitMB, format: .number)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 200)
+                    Button("Choose Directory…") {
+                        if let url = state.pickFolder(prompt: "Cache Here", createDirectories: true) {
+                            state.setCacheDirectory(url)
+                        }
+                    }
+                    Button("Clear Cache", role: .destructive) { state.clearPreviewCache() }
+                    Spacer()
+                }
+                .onChange(of: state.cacheLimitMB) { _, newValue in state.setCacheLimitMB(newValue) }
 
                 Divider()
                 Text("Camera bodies").font(.headline)

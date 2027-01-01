@@ -344,14 +344,20 @@ public actor CatalogStore {
 
     public func registerVolume(_ candidate: VolumeCandidate) throws -> String {
         let now = ISO8601Clock.nowString()
+        func stampMarker() {
+            guard let uuid = candidate.volumeUUID else { return }
+            VolumeIdentity.writeMarkerIfAbsent(uuid: uuid, at: URL(fileURLWithPath: candidate.rootPath))
+        }
         if let uuid = candidate.volumeUUID {
             if let existing = try volumeID(condition: "volume_uuid = ?", bind: uuid) {
                 try updateVolume(id: existing, candidate: candidate, now: now)
+                stampMarker()
                 return existing
             }
         }
         if let existing = try volumeID(condition: "root_path = ?", bind: candidate.rootPath) {
             try updateVolume(id: existing, candidate: candidate, now: now)
+            stampMarker()
             return existing
         }
 
@@ -372,6 +378,7 @@ public actor CatalogStore {
         bindText(stmt, 8, now)
         bindText(stmt, 9, now)
         try stepDone(stmt)
+        stampMarker()
         return id
     }
 
@@ -400,6 +407,65 @@ public actor CatalogStore {
         bindText(stmt, 7, now)
         bindText(stmt, 8, id)
         try stepDone(stmt)
+    }
+
+    public struct VolumeRefreshReport: Sendable, Equatable {
+        public var recognized: Int = 0
+        public var moved: Int = 0
+        public var renamed: Int = 0
+        public var offline: Int = 0
+        public init() {}
+    }
+
+    /// Reconciles stored volumes with currently mounted candidates.
+    /// Recognition order per candidate: filesystem UUID, then marker UUID
+    /// (from `.photo-volume.json` at the candidate root), then — only when
+    /// neither side conflicts — identical root path. Matched volumes are
+    /// marked online with name/root refreshed (moves and renames are
+    /// reported, never silent); previously-online volumes with no
+    /// candidate are marked offline. The catalog stays fully usable for
+    /// offline volumes; no checksums are computed here.
+    @discardableResult
+    public func refreshVolumesFromMounted(_ candidates: [VolumeCandidate]) throws -> VolumeRefreshReport {
+        var report = VolumeRefreshReport()
+        let stored = try volumes()
+        var matchedIDs = Set<String>()
+        let now = ISO8601Clock.nowString()
+
+        for candidate in candidates {
+            let markerUUID = VolumeIdentity.markerUUID(at: URL(fileURLWithPath: candidate.rootPath))
+            var match: VolumeRecord?
+            if let uuid = candidate.volumeUUID {
+                match = stored.first { $0.volumeUUID == uuid }
+            }
+            if match == nil, let markerUUID {
+                match = stored.first { $0.volumeUUID == markerUUID }
+            }
+            if match == nil {
+                match = stored.first {
+                    $0.rootPath == candidate.rootPath
+                        && ($0.volumeUUID == nil || candidate.volumeUUID == nil || $0.volumeUUID == candidate.volumeUUID)
+                }
+            }
+            guard let existing = match, !matchedIDs.contains(existing.id) else { continue }
+            matchedIDs.insert(existing.id)
+            try updateVolume(id: existing.id, candidate: candidate, now: now)
+            if let uuid = candidate.volumeUUID {
+                VolumeIdentity.writeMarkerIfAbsent(uuid: uuid, at: URL(fileURLWithPath: candidate.rootPath))
+            }
+            report.recognized += 1
+            if existing.rootPath != candidate.rootPath { report.moved += 1 }
+            if existing.name != candidate.name { report.renamed += 1 }
+        }
+
+        for volume in stored where !matchedIDs.contains(volume.id) && volume.isOnlineCached {
+            let stmt = try prepare("UPDATE volumes SET is_online = 0 WHERE id = ?")
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, volume.id)
+            try stepDone(stmt)
+            report.offline += 1
+        }
+        return report
     }
 
     public func volumes() throws -> [VolumeRecord] {
@@ -788,6 +854,89 @@ public actor CatalogStore {
         try stepDone(stmt)
     }
 
+    public struct MetadataFlushReport: Sendable, Equatable {
+        public var written = 0
+        public var failed = 0
+        public var remaining = 0
+        public init() {}
+    }
+
+    /// Non-empty patch fields win; empty/nil fields keep current values
+    /// (mirrors the semantics used when writing metadata to files).
+    private static func overlayMetadata(_ source: PhotoMetadata, onto target: inout PhotoMetadata) {
+        if let value = source.caption, !value.isEmpty { target.caption = value }
+        if let value = source.headline, !value.isEmpty { target.headline = value }
+        if let value = source.creator, !value.isEmpty { target.creator = value }
+        if let value = source.copyright, !value.isEmpty { target.copyright = value }
+        if !source.keywords.isEmpty { target.keywords = source.keywords }
+        if !source.hierarchicalKeywords.isEmpty { target.hierarchicalKeywords = source.hierarchicalKeywords }
+        if let rating = source.rating { target.rating = rating }
+        if let flag = source.flag { target.flag = flag }
+        if let label = source.colourLabel {
+            target.colourLabel = label
+            target.externalLabelRaw = nil
+        } else if let raw = source.externalLabelRaw, !raw.isEmpty {
+            target.colourLabel = nil
+            target.externalLabelRaw = raw
+        }
+        if let latitude = source.gpsLatitude { target.gpsLatitude = latitude }
+        if let longitude = source.gpsLongitude { target.gpsLongitude = longitude }
+    }
+
+    /// Batch culling: applies `patch` to every asset immediately in the
+    /// catalog (so the UI is correct while a volume is offline) and
+    /// queues a file write for each. Use flushPendingMetadataWrites
+    /// when volumes reconnect.
+    @discardableResult
+    public func queueBatchMetadata(assetIDs: [String], patch: PhotoMetadata) throws -> Int {
+        var queued = 0
+        for assetID in assetIDs {
+            guard let asset = try asset(id: assetID) else { continue }
+            var merged = (try metadata(assetID: assetID)) ?? PhotoMetadata()
+            if merged.rating == nil { merged.rating = asset.rating }
+            if merged.flag == nil { merged.flag = asset.flag }
+            if merged.colourLabel == nil {
+                merged.colourLabel = asset.colourLabel
+                merged.externalLabelRaw = asset.externalLabelRaw
+            }
+            Self.overlayMetadata(patch, onto: &merged)
+            try replaceMetadata(assetID: assetID, metadata: merged, sourceHash: nil)
+            try updateAssetUserFields(id: assetID, rating: merged.rating, flag: merged.flag, colourLabel: merged.colourLabel, externalLabelRaw: merged.externalLabelRaw)
+            try queueMetadata(assetID: assetID, metadata: merged)
+            queued += 1
+        }
+        return queued
+    }
+
+    /// Writes queued metadata changes into original files where the
+    /// volume is reachable (`resolveURL` returns nil for offline assets,
+    /// which stay queued). Successful writes leave the queue; write
+    /// failures stay queued and are counted in `failed`.
+    @discardableResult
+    public func flushPendingMetadataWrites(
+        resolveURL: @Sendable (String) -> URL?,
+        backupDirectory: URL
+    ) throws -> MetadataFlushReport {
+        var report = MetadataFlushReport()
+        for (assetID, metadata) in try pendingMetadataWrites() {
+            guard let url = resolveURL(assetID), FileManager.default.fileExists(atPath: url.path) else { continue }
+            do {
+                let ext = url.pathExtension.lowercased()
+                if ext == "jpg" || ext == "jpeg" {
+                    _ = try MetadataService.embed(metadata: metadata, intoJPEGAt: url, backupDirectory: backupDirectory)
+                } else {
+                    _ = try MetadataService.writeSidecar(metadata: metadata, for: url, backupDirectory: backupDirectory)
+                }
+                try deletePendingMetadata(assetID: assetID)
+                report.written += 1
+            } catch {
+                report.failed += 1
+            }
+        }
+        report.remaining = try pendingMetadataWrites().count
+        return report
+    }
+
     public func recordSidecar(assetID: String, relativePath: String, sha256: String?, backupRef: String?) throws {
         let now = ISO8601Clock.nowString()
         let stmt = try prepare("""
@@ -825,6 +974,22 @@ public actor CatalogStore {
         bindText(stmt, 7, sourceFingerprint)
         bindText(stmt, 8, ISO8601Clock.nowString())
         try stepDone(stmt)
+    }
+
+    public func removeCacheFile(relativePath: String) throws {
+        let stmt = try prepare("DELETE FROM cache_files WHERE relative_path = ?")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, relativePath)
+        try stepDone(stmt)
+    }
+
+    @discardableResult
+    public func clearCacheFiles() throws -> Int {
+        let stmt = try prepare("DELETE FROM cache_files")
+        defer { sqlite3_finalize(stmt) }
+        try stepDone(stmt)
+        guard let db = dbHandle.pointer else { return 0 }
+        return Int(sqlite3_changes(db))
     }
 
     // MARK: - Adjustments
@@ -1060,8 +1225,8 @@ public actor CatalogStore {
     }
 
     private nonisolated func seedExportPresetsIfNeeded() throws {
-        let count = try queryInt("SELECT COUNT(*) FROM export_presets")
-        guard count == 0 else { return }
+        // INSERT OR IGNORE below is idempotent, so existing catalogs gain
+        // new seed presets (e.g. the v1.1 delivery size caps) on upgrade.
         for preset in ExportPreset.seedPresets {
             let stmt = try prepare("""
             INSERT OR IGNORE INTO export_presets(id, name, format, max_bytes, quality_floor, max_dimension, strip_unshared)

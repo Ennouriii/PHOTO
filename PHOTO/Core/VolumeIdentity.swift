@@ -95,6 +95,19 @@ public enum VolumeIdentity {
         return uuid
     }
 
+    /// Stamps the volume with PHOTO's marker file (containing its
+    /// filesystem UUID) the first time the volume is registered, so the
+    /// volume can be recognised by marker alone later — even from a
+    /// different mount point or machine. Existing markers are never
+    /// overwritten. Failure (e.g. read-only volume) is silently ignored.
+    public static func writeMarkerIfAbsent(uuid: String, at root: URL) {
+        let marker = root.appendingPathComponent(".photo-volume.json")
+        guard !uuid.isEmpty, !FileManager.default.fileExists(atPath: marker.path) else { return }
+        let object: [String: Any] = ["volume_uuid": uuid, "tool": "PHOTO", "version": 1]
+        guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? data.write(to: marker, options: [.atomic])
+    }
+
     public static func relativePath(from root: URL, to file: URL) -> String {
         let rootPath = root.standardizedFileURL.path
         let filePath = file.standardizedFileURL.path

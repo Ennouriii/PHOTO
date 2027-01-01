@@ -21,6 +21,30 @@ browsing.
   verify what was written. If the cap can't be met at the floor quality,
   PHOTO says so instead of lying.
 
+## What's new in 1.1
+
+- **Persistent preview cache.** Embedded previews are cached on disk
+  (configurable directory/size, manual clear) and served even with the
+  SSD disconnected; a changed source file never serves a stale preview.
+  The cache is an accelerator only — originals remain the only copies.
+- **Volume auto-recognition.** Reconnected SSDs are recognised by
+  filesystem UUID / PHOTO marker file at launch; moves and renames are
+  reported, unmounted volumes flag offline cleanly, and the catalog
+  stays fully usable with drives disconnected.
+- **Batch culling.** Right-click thumbnails to build a batch and apply
+  stars/flags/labels to all of it at once. Offline photos are updated
+  in the catalog immediately and their files are written when the
+  volume reconnects — queued writes are never lost.
+- **Delivery exports.** New 5 MB / 10 MB / 20 MB presets, filename
+  templates (`{name}`, `{seq}`, `{date}`, `{ext}`), a remembered export
+  folder, and live progress with cancellation.
+- **Metadata integrity suite.** Automated round-trip tests prove
+  read → modify one field → write → re-read preserves unrelated
+  EXIF/IPTC/GPS/XMP data, including unknown fields from other tools
+  (JPEG and RAW sidecars independently).
+- **Benchmarks.** Ingest, thumbnail, catalog-reopen and export timings
+  run in CI as regression budgets (`docs/14-v11-benchmarks.md`).
+
 ## Workflow
 
 | Section | What it does |

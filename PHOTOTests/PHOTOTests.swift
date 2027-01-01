@@ -144,6 +144,350 @@ final class PHOTOTests: XCTestCase {
         XCTAssertEqual(DecodeCounter.shared.value, 0)
     }
 
+    // MARK: - Preview cache (v1.1)
+
+    func testEmbeddedPreviewNeverFullDecodesRAWWithoutPreview() throws {
+        // JPEG bytes under a RAW name and no embedded preview: browsing
+        // thumbnails for RAW must return nil instead of decoding.
+        let rawNamed = tempRoot.appendingPathComponent("nopreview.RAF")
+        try writeJPEG(url: rawNamed, width: 48, height: 32)
+        XCTAssertNil(BrowsePipeline.embeddedPreview(url: rawNamed, maxPixelSize: 320))
+        XCTAssertNil(BrowsePipeline.thumbnail(url: rawNamed, maxPixelSize: 320))
+
+        // The same bytes as JPEG may use the bounded thumbnail render.
+        let jpegNamed = tempRoot.appendingPathComponent("thumb-ok.jpg")
+        try writeJPEG(url: jpegNamed, width: 48, height: 32)
+        XCTAssertNotNil(BrowsePipeline.thumbnail(url: jpegNamed, maxPixelSize: 320))
+    }
+
+    func testPreviewCacheServesOfflineAndInvalidatesOnChange() throws {
+        let directory = tempRoot.appendingPathComponent("preview-cache", isDirectory: true)
+        let source = tempRoot.appendingPathComponent("photo.jpg")
+        try writeJPEG(url: source, width: 64, height: 48)
+        let stat = try FileFingerprint.stat(url: source)
+        let asset = AssetRecord(
+            volumeID: "volume", folderID: "folder", relativePath: "photo.jpg",
+            filename: "photo.jpg", fileExtension: "jpg", kind: .jpeg,
+            fileSize: stat.size, mtimeNS: stat.mtimeNS
+        )
+        let cache = PreviewCache(directory: directory, maxBytes: 10_000_000)
+
+        let first = try XCTUnwrap(cache.image(for: asset, sourceURL: source, maxPixelSize: 320))
+        XCTAssertEqual(first.width, 64)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 1)
+
+        // Volume disconnected: source gone, catalogued stat is the identity.
+        try FileManager.default.removeItem(at: source)
+        let offline = try XCTUnwrap(cache.image(for: asset, sourceURL: source, maxPixelSize: 320))
+        XCTAssertEqual(offline.width, 64)
+
+        // Source replaced on disk: live stat changes the key; no stale hit.
+        try writeJPEG(url: source, width: 32, height: 24)
+        let changed = try XCTUnwrap(cache.image(for: asset, sourceURL: source, maxPixelSize: 320))
+        XCTAssertEqual(changed.width, 32)
+    }
+
+    func testPreviewCacheEvictionKeepsNewestAndClearEmpties() throws {
+        let directory = tempRoot.appendingPathComponent("preview-cache-evict", isDirectory: true)
+        var evicted: [String] = []
+        let cache = PreviewCache(directory: directory, maxBytes: 1, onEvict: { evicted.append($0) })
+
+        for index in 0..<4 {
+            let source = tempRoot.appendingPathComponent("p\(index).jpg")
+            try writeJPEG(url: source, width: 32, height: 24)
+            let stat = try FileFingerprint.stat(url: source)
+            let asset = AssetRecord(
+                volumeID: "volume", folderID: "folder", relativePath: "p\(index).jpg",
+                filename: "p\(index).jpg", fileExtension: "jpg", kind: .jpeg,
+                fileSize: stat.size, mtimeNS: stat.mtimeNS
+            )
+            _ = cache.image(for: asset, sourceURL: source, maxPixelSize: 320)
+        }
+
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 1)
+        XCTAssertEqual(evicted.count, 3)
+
+        cache.clearAll()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 0)
+        XCTAssertEqual(cache.currentSizeBytes(), 0)
+    }
+
+    func testCatalogCacheFileRecordsRemoveAndClear() async throws {
+        let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog-cache.sqlite3"))
+        // cache_files.asset_id has a foreign key — register a real parent.
+        let volumeID = try await store.registerVolume(VolumeCandidate(volumeUUID: "cache-vol", name: "CacheVol", rootPath: tempRoot.path))
+        let folderID = try await store.folderID(volumeID: volumeID, relativePath: "cache-folder")
+        let assetID = "asset-cache-test"
+        _ = try await store.upsertAsset(AssetRecord(
+            id: assetID, volumeID: volumeID, folderID: folderID,
+            relativePath: "cache-folder/MOCK.jpg", filename: "MOCK.jpg", fileExtension: "jpg",
+            kind: .jpeg, fileSize: 1, mtimeNS: 1, fingerprintSHA256: "abc123"
+        ))
+        try await store.recordCacheFile(assetID: assetID, kind: "thumb512", relativePath: "k1.jpg", byteSize: 100, width: 10, height: 8, sourceFingerprint: "fp1")
+        try await store.removeCacheFile(relativePath: "k1.jpg")
+        try await store.recordCacheFile(assetID: assetID, kind: "thumb512", relativePath: "k2.jpg", byteSize: 120, width: 12, height: 9, sourceFingerprint: "fp2")
+        let cleared = try await store.clearCacheFiles()
+        XCTAssertEqual(cleared, 1)
+    }
+
+    // MARK: - Volume recognition (v1.1 §4)
+
+    func testVolumeRefreshRecognizesMovedRenamedAndOffline() async throws {
+        let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog-vol.sqlite3"))
+        let rootA = tempRoot.appendingPathComponent("SSD-A", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        let candidateA = VolumeCandidate(volumeUUID: "UUID-1", name: "SSD", rootPath: rootA.path)
+        let volumeID = try await store.registerVolume(candidateA)
+        XCTAssertEqual(VolumeIdentity.markerUUID(at: rootA), "UUID-1")
+
+        // Same physical volume reconnected elsewhere, renamed.
+        let rootB = tempRoot.appendingPathComponent("SSD-B", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(
+            at: rootA.appendingPathComponent(".photo-volume.json"),
+            to: rootB.appendingPathComponent(".photo-volume.json")
+        )
+        var candidateB = VolumeCandidate(volumeUUID: "UUID-1", name: "Archive SSD", rootPath: rootB.path)
+        let report = try await store.refreshVolumesFromMounted([candidateB])
+        XCTAssertEqual(report.recognized, 1)
+        XCTAssertEqual(report.moved, 1)
+        XCTAssertEqual(report.renamed, 1)
+        XCTAssertEqual(report.offline, 0)
+        let volumes = try await store.volumes()
+        XCTAssertEqual(volumes.first?.id, volumeID)
+        XCTAssertEqual(volumes.first?.rootPath, rootB.path)
+        XCTAssertEqual(volumes.first?.name, "Archive SSD")
+        XCTAssertEqual(volumes.first?.isOnlineCached, true)
+
+        // Marker-only recognition when no filesystem UUID is available.
+        candidateB.volumeUUID = nil
+        let report2 = try await store.refreshVolumesFromMounted([candidateB])
+        XCTAssertEqual(report2.recognized, 1)
+        XCTAssertEqual(report2.moved, 0)
+
+        // Unmounted: marked offline, catalog remains readable.
+        let report3 = try await store.refreshVolumesFromMounted([])
+        XCTAssertEqual(report3.offline, 1)
+        let after = try await store.volumes()
+        XCTAssertEqual(after.first?.isOnlineCached, false)
+    }
+
+    // MARK: - Metadata round-trips (v1.1 §3)
+
+    func testMetadataRoundTripJPEGPreservesIPTCGPSAndUnknownXMP() throws {
+        let file = tempRoot.appendingPathComponent("roundtrip.jpg")
+        try writeJPEG(url: file, width: 64, height: 48, make: "FUJIFILM", model: "X-H2S",
+                      date: "2026:01:02 03:04:05", gps: (latitude: 36.8065, longitude: 10.1815))
+        var data = try Data(contentsOf: file)
+        data = spliced(segment: iptcAPP13Segment(), into: data)
+        let packet = Data("""
+        <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:acme="http://example.com/acme/"><rdf:Description rdf:about="" acme:Custom="keep-me-intact"><acme:Note>untouched</acme:Note></rdf:Description></rdf:RDF></x:xmpmeta>
+        """.utf8)
+        data = try MetadataService.replacingXMP(inJPEGData: data, packet: packet)
+        try data.write(to: file)
+        let originalBytes = try Data(contentsOf: file)
+
+        let before = BrowsePipeline.readImageMetadata(url: file)
+        XCTAssertEqual(before.make, "FUJIFILM")
+        XCTAssertEqual(before.gpsLatitude ?? 0, 36.8065, accuracy: 0.001)
+        XCTAssertEqual(before.gpsLongitude ?? 0, 10.1815, accuracy: 0.001)
+
+        _ = try MetadataService.embed(
+            metadata: PhotoMetadata(caption: "Edited caption only.", rating: 2),
+            intoJPEGAt: file,
+            backupDirectory: tempRoot.appendingPathComponent("backups-rt")
+        )
+
+        let afterBytes = try Data(contentsOf: file)
+        // The IPTC APP13 segment survives the XMP rewrite byte-for-byte.
+        XCTAssertNotNil(afterBytes.range(of: iptcAPP13Segment()))
+        let after = BrowsePipeline.readImageMetadata(url: file)
+        XCTAssertEqual(after.make, "FUJIFILM")
+        XCTAssertEqual(after.model, "X-H2S")
+        XCTAssertEqual(after.gpsLatitude ?? 0, 36.8065, accuracy: 0.001)
+        XCTAssertEqual(after.gpsLongitude ?? 0, 10.1815, accuracy: 0.001)
+        XCTAssertEqual(scanBytes(of: afterBytes), scanBytes(of: originalBytes))
+
+        let xmp = try MetadataService.readEmbeddedMetadata(jpegURL: file)
+        XCTAssertEqual(xmp.caption, "Edited caption only.")
+        XCTAssertEqual(xmp.rating, 2)
+        let xmpText = String(decoding: afterBytes, as: UTF8.self)
+        XCTAssertTrue(xmpText.contains("keep-me-intact"))
+        XCTAssertTrue(xmpText.contains("untouched"))
+    }
+
+    func testMetadataRoundTripSidecarPreservesAllFields() throws {
+        let file = tempRoot.appendingPathComponent("RT0001.RAF")
+        try Data("fake-raf".utf8).write(to: file)
+        let sidecar = MetadataService.sidecarURL(for: file)
+        let initial = """
+        <?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9"?>
+        <x:xmpmeta xmlns:x="adobe:ns:meta/">
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" xmlns:acme="http://example.com/acme/">
+            <rdf:Description rdf:about="" xmp:Rating="3" xmp:Label="Blue" photoshop:Headline="Original headline" aux:Lens="XF 50mm f/2" acme:Custom="keep-me">
+              <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Original caption.</rdf:li></rdf:Alt></dc:description>
+              <dc:creator><rdf:Seq><rdf:li>A. Photographer</rdf:li></rdf:Seq></dc:creator>
+              <dc:rights><rdf:Alt><rdf:li xml:lang="x-default">(c) Tester</rdf:li></rdf:Alt></dc:rights>
+              <dc:subject><rdf:Bag><rdf:li>Tunis</rdf:li><rdf:li>street</rdf:li></rdf:Bag></dc:subject>
+              <acme:Note>do-not-touch</acme:Note>
+            </rdf:Description>
+          </rdf:RDF>
+        </x:xmpmeta>
+        <?xpacket end="w"?>
+        """
+        try Data(initial.utf8).write(to: sidecar)
+
+        var metadata = MetadataService.loadMetadata(for: file)
+        XCTAssertEqual(metadata.caption, "Original caption.")
+        XCTAssertEqual(metadata.rating, 3)
+        metadata.rating = 5 // the one field that changes
+
+        _ = try MetadataService.writeSidecar(metadata: metadata, for: file, backupDirectory: tempRoot.appendingPathComponent("backups-rt2"))
+
+        let reparsed = MetadataService.loadMetadata(for: file)
+        XCTAssertEqual(reparsed.rating, 5)
+        XCTAssertEqual(reparsed.caption, "Original caption.")
+        XCTAssertEqual(reparsed.headline, "Original headline")
+        XCTAssertEqual(reparsed.creator, "A. Photographer")
+        XCTAssertEqual(reparsed.copyright, "(c) Tester")
+        XCTAssertEqual(Set(reparsed.keywords), ["Tunis", "street"])
+        XCTAssertEqual(reparsed.colourLabel, .blue)
+
+        let written = try String(contentsOf: sidecar, encoding: .utf8)
+        XCTAssertTrue(written.contains("keep-me"))
+        XCTAssertTrue(written.contains("do-not-touch"))
+        XCTAssertTrue(written.contains("XF 50mm f/2"))
+    }
+
+    func testExportPreservesGPSCoordinates() throws {
+        let source = tempRoot.appendingPathComponent("gps-source.jpg")
+        try writeJPEG(url: source, width: 64, height: 48, make: "FUJIFILM", model: "X-T2",
+                      date: "2026:01:02 03:04:05", gps: (latitude: 36.8065, longitude: 10.1815))
+        let destination = tempRoot.appendingPathComponent("delivery-gps", isDirectory: true)
+        let asset = AssetRecord(
+            volumeID: "volume", folderID: "folder", relativePath: "gps-source.jpg",
+            filename: "gps-source.jpg", fileExtension: "jpg", kind: .jpeg,
+            fileSize: 1000, mtimeNS: 1
+        )
+        let item = ExportJobItem(
+            asset: asset, sourceURL: source, available: true,
+            metadata: PhotoMetadata(caption: "GPS carry"),
+            adjustments: Adjustments(), existingXMPPacket: nil
+        )
+        let preset = ExportPreset(id: "test-gps", name: "Test GPS", maxBytes: 250_000, maxDimension: 64)
+        let report = ExportService.export(items: [item], destination: destination, preset: preset)
+        XCTAssertEqual(report.exportedCount, 1)
+        let result = try XCTUnwrap(report.results.first)
+        let output = try XCTUnwrap(result.outputPath).withCString { URL(fileURLWithPath: String(cString: $0)) }
+        let meta = BrowsePipeline.readImageMetadata(url: output)
+        XCTAssertEqual(meta.gpsLatitude ?? 0, 36.8065, accuracy: 0.001)
+        XCTAssertEqual(meta.gpsLongitude ?? 0, 10.1815, accuracy: 0.001)
+    }
+
+    // MARK: - Batch cull & offline queue (v1.1 §5)
+
+    func testBatchMetadataWritesQueueOfflineAndFlushOnReconnect() async throws {
+        let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog-batch.sqlite3"))
+        let volumeID = try await store.registerVolume(VolumeCandidate(volumeUUID: "batch-vol", name: "BatchVol", rootPath: tempRoot.path))
+        let folderID = try await store.folderID(volumeID: volumeID, relativePath: "batch")
+        let folderURL = tempRoot.appendingPathComponent("batch", isDirectory: true)
+        try FileManager.default.createDirectory(at: folderURL, withIntermediateDirectories: true)
+        let online = folderURL.appendingPathComponent("ONLINE.jpg")
+        let offline = folderURL.appendingPathComponent("OFFLINE.jpg")
+        try writeJPEG(url: online, width: 32, height: 24)
+        try writeJPEG(url: offline, width: 32, height: 24)
+        let onlineID = "online-asset"
+        _ = try await store.upsertAsset(AssetRecord(
+            id: onlineID, volumeID: volumeID, folderID: folderID,
+            relativePath: "batch/ONLINE.jpg", filename: "ONLINE.jpg", fileExtension: "jpg",
+            kind: .jpeg, fileSize: 100, mtimeNS: 1, fingerprintSHA256: "h-on"
+        ))
+        let offlineID = "offline-asset"
+        _ = try await store.upsertAsset(AssetRecord(
+            id: offlineID, volumeID: volumeID, folderID: folderID,
+            relativePath: "batch/OFFLINE.jpg", filename: "OFFLINE.jpg", fileExtension: "jpg",
+            kind: .jpeg, fileSize: 100, mtimeNS: 1, fingerprintSHA256: "h-off"
+        ))
+
+        // Volume offline: apply to catalog and queue the file writes.
+        let patch = PhotoMetadata(keywords: ["batch"], rating: 5, flag: .pick, colourLabel: .red)
+        let queued = try await store.queueBatchMetadata(assetIDs: [onlineID, offlineID], patch: patch)
+        XCTAssertEqual(queued, 2)
+        let queuedAsset = try await store.asset(id: onlineID)
+        XCTAssertEqual(queuedAsset?.rating, 5)
+
+        // Reconnect one volume: its write flushes, the other stays queued.
+        let flushed = try await store.flushPendingMetadataWrites(
+            resolveURL: { id in id == onlineID ? online : nil },
+            backupDirectory: tempRoot.appendingPathComponent("backups-batch")
+        )
+        XCTAssertEqual(flushed.written, 1)
+        XCTAssertEqual(flushed.remaining, 1)
+        let remaining = try await store.pendingMetadataWrites()
+        XCTAssertEqual(remaining.map { $0.assetID }, [offlineID])
+        XCTAssertEqual(MetadataService.loadMetadata(for: online).rating, 5)
+
+        // The second volume reconnects — queue drains completely.
+        let drained = try await store.flushPendingMetadataWrites(
+            resolveURL: { id in id == offlineID ? offline : nil },
+            backupDirectory: tempRoot.appendingPathComponent("backups-batch")
+        )
+        XCTAssertEqual(drained.written, 1)
+        XCTAssertEqual(drained.remaining, 0)
+        let drainedPending = try await store.pendingMetadataWrites()
+        XCTAssertTrue(drainedPending.isEmpty)
+    }
+
+    // MARK: - Export presets/templates/cancellation (v1.1 §6)
+
+    func testExportSeedPresetsIncludeDeliveryCaps() throws {
+        let ids = ExportPreset.seedPresets.map { $0.id }
+        XCTAssertTrue(ids.contains("delivery-5mb"))
+        XCTAssertTrue(ids.contains("delivery-10mb"))
+        XCTAssertTrue(ids.contains("delivery-20mb"))
+        XCTAssertEqual(ExportPreset.seedPresets.first { $0.id == "delivery-5mb" }?.maxBytes, 5 * 1024 * 1024)
+        XCTAssertEqual(ExportPreset.seedPresets.first { $0.id == "delivery-10mb" }?.maxBytes, 10 * 1024 * 1024)
+        XCTAssertEqual(ExportPreset.seedPresets.first { $0.id == "delivery-20mb" }?.maxBytes, 20 * 1024 * 1024)
+    }
+
+    func testFilenameTemplateExpansionIsSanitized() throws {
+        let ctx = ExportFilenameContext(
+            originalFilename: "DSC 0001_final.RAF", sequence: 7,
+            captureDate: Date(timeIntervalSince1970: 1_767_322_800),
+            assetID: "ignored"
+        )
+        XCTAssertEqual(ExportService.expandFilenameTemplate("{name}-{seq}", context: ctx), "DSC-0001_final-0007")
+        XCTAssertEqual(ExportService.expandFilenameTemplate("{date}", context: ctx), "2026-01-02")
+        XCTAssertEqual(ExportService.expandFilenameTemplate("photo-{unknown}", context: ctx), "photo-{unknown}")
+    }
+
+    func testExportCancellationStopsBatch() throws {
+        let source = tempRoot.appendingPathComponent("cancel-source.jpg")
+        try writeJPEG(url: source, width: 48, height: 32)
+        let items = (0..<3).map { index in
+            ExportJobItem(
+                asset: AssetRecord(id: "cancel-\(index)", volumeID: "v", folderID: "f",
+                                   relativePath: "cancel-source.jpg", filename: "cancel-source.jpg",
+                                   fileExtension: "jpg", kind: .jpeg, fileSize: 1000, mtimeNS: 1),
+                sourceURL: source, available: true,
+                metadata: PhotoMetadata(), adjustments: Adjustments(), existingXMPPacket: nil
+            )
+        }
+        let preset = ExportPreset(id: "test-cancel", name: "Test Cancel", maxBytes: 250_000, maxDimension: 48)
+        final class CancelSignal: @unchecked Sendable { var value = false }
+        let signal = CancelSignal()
+        let report = ExportService.export(
+            items: items,
+            destination: tempRoot.appendingPathComponent("delivery-cancel", isDirectory: true),
+            preset: preset,
+            progress: { _, _ in signal.value = true },
+            isCancelled: { signal.value }
+        )
+        XCTAssertEqual(report.exportedCount, 1)
+        XCTAssertEqual(report.results.count, 3)
+        XCTAssertTrue(report.results.dropFirst().allSatisfy { $0.status == "cancelled" })
+    }
+
     // MARK: - Metadata
 
     func testSidecarPreservesUnknownNamespaceAndFields() throws {
@@ -449,7 +793,7 @@ final class PHOTOTests: XCTestCase {
         return context.makeImage()!
     }
 
-    private func writeJPEG(url: URL, width: Int, height: Int, make: String? = nil, model: String? = nil, date: String? = nil) throws {
+    private func writeJPEG(url: URL, width: Int, height: Int, make: String? = nil, model: String? = nil, date: String? = nil, gps: (latitude: Double, longitude: Double)? = nil) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let image = makeCGImage(width: width, height: height)
         let clean = NSMutableData()
@@ -457,11 +801,11 @@ final class PHOTOTests: XCTestCase {
         CGImageDestinationAddImage(destination, image, ["LossyCompressionQuality": 0.9] as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         var jpeg = Data(clean)
-        if make != nil || model != nil || date != nil {
+        if make != nil || model != nil || date != nil || gps != nil {
             // ImageIO's JPEG encoder drops TIFF/EXIF dictionaries passed via
             // CGImageDestination on this SDK, so fixtures splice a minimal
             // EXIF APP1 segment in by hand (same technique as production XMP).
-            let segment = makeEXIFAPP1Segment(make: make, model: model, date: date, width: width, height: height)
+            let segment = makeEXIFAPP1Segment(make: make, model: model, date: date, width: width, height: height, gps: gps)
             jpeg = splicedEXIF(segment: segment, into: jpeg)
         }
         try jpeg.write(to: url)
@@ -469,7 +813,7 @@ final class PHOTOTests: XCTestCase {
 
     /// Camera-like little-endian EXIF APP1 (IFD0 + EXIF IFD), rich enough
     /// that ImageIO surfaces TIFF/EXIF dictionaries for it.
-    private func makeEXIFAPP1Segment(make: String?, model: String?, date: String?, width: Int, height: Int) -> Data {
+    private func makeEXIFAPP1Segment(make: String?, model: String?, date: String?, width: Int, height: Int, gps: (latitude: Double, longitude: Double)? = nil) -> Data {
         struct PlannedEntry {
             var tag: UInt16
             var type: UInt16 // ASCII=2, SHORT=3, LONG=4, RATIONAL=5, UNDEFINED=7, SRATIONAL=10
@@ -484,6 +828,16 @@ final class PHOTOTests: XCTestCase {
         func signedRationalPayload(_ numerator: Int32, _ denominator: Int32) -> [UInt8] {
             longPayload(UInt32(bitPattern: numerator)) + longPayload(UInt32(bitPattern: denominator))
         }
+        func dmsPayload(_ decimal: Double) -> [UInt8] {
+            let absolute = abs(decimal)
+            let degrees = Int(absolute)
+            let minutesFloat = (absolute - Double(degrees)) * 60
+            let minutes = Int(minutesFloat)
+            let seconds = Int(((minutesFloat - Double(minutes)) * 60 * 10000).rounded())
+            return rationalPayload(UInt32(degrees), 1)
+                + rationalPayload(UInt32(minutes), 1)
+                + rationalPayload(UInt32(seconds), 10000)
+        }
 
         let ifd0Offset = 8
         var ifd0: [PlannedEntry] = []
@@ -496,6 +850,7 @@ final class PHOTOTests: XCTestCase {
         ifd0.append(PlannedEntry(tag: 305, type: 2, payload: asciiPayload("PHOTO-Test")))
         if let date { ifd0.append(PlannedEntry(tag: 306, type: 2, payload: asciiPayload(date))) }
         ifd0.append(PlannedEntry(tag: 34665, type: 4, payload: [])) // ExifIFD pointer, filled below
+        if gps != nil { ifd0.append(PlannedEntry(tag: 34853, type: 4, payload: [])) } // GPSIFD pointer, filled below
         ifd0.sort { $0.tag < $1.tag }
 
         var exif: [PlannedEntry] = [
@@ -522,17 +877,32 @@ final class PHOTOTests: XCTestCase {
         ])
         exif.sort { $0.tag < $1.tag }
 
+        var gpsEntries: [PlannedEntry] = []
+        if let gps {
+            gpsEntries = [
+                PlannedEntry(tag: 0, type: 1, payload: [2, 2, 0, 0]),
+                PlannedEntry(tag: 1, type: 2, payload: asciiPayload(gps.latitude >= 0 ? "N" : "S")),
+                PlannedEntry(tag: 2, type: 5, payload: dmsPayload(gps.latitude)),
+                PlannedEntry(tag: 3, type: 2, payload: asciiPayload(gps.longitude >= 0 ? "E" : "W")),
+                PlannedEntry(tag: 4, type: 5, payload: dmsPayload(gps.longitude)),
+            ]
+        }
+
         let exifOffset = ifd0Offset + 2 + ifd0.count * 12 + 4
+        let gpsOffset = exifOffset + 2 + exif.count * 12 + 4
         if let pointerIndex = ifd0.firstIndex(where: { $0.tag == 34665 }) {
             ifd0[pointerIndex].payload = longPayload(UInt32(exifOffset))
         }
+        if gps != nil, let gpsPointerIndex = ifd0.firstIndex(where: { $0.tag == 34853 }) {
+            ifd0[gpsPointerIndex].payload = longPayload(UInt32(gpsOffset))
+        }
 
-        let unitSize: [UInt16: Int] = [2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 10: 8]
+        let unitSize: [UInt16: Int] = [1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 10: 8]
         func valueCount(_ entry: PlannedEntry) -> UInt32 {
             UInt32(entry.payload.count) / UInt32(unitSize[entry.type] ?? 1)
         }
 
-        var cursor = exifOffset + 2 + exif.count * 12 + 4
+        var cursor = exifOffset + 2 + exif.count * 12 + 4 + (gpsEntries.isEmpty ? 0 : 2 + gpsEntries.count * 12 + 4)
         var ifd0Offsets: [UInt16: UInt32] = [:]
         var exifOffsets: [UInt16: UInt32] = [:]
         for entry in ifd0 where entry.payload.count > 4 {
@@ -542,6 +912,12 @@ final class PHOTOTests: XCTestCase {
         }
         for entry in exif where entry.payload.count > 4 {
             exifOffsets[entry.tag] = UInt32(cursor)
+            cursor += entry.payload.count
+            if cursor % 2 != 0 { cursor += 1 }
+        }
+        var gpsOffsets: [UInt16: UInt32] = [:]
+        for entry in gpsEntries where entry.payload.count > 4 {
+            gpsOffsets[entry.tag] = UInt32(cursor)
             cursor += entry.payload.count
             if cursor % 2 != 0 { cursor += 1 }
         }
@@ -569,6 +945,7 @@ final class PHOTOTests: XCTestCase {
         u32(UInt32(ifd0Offset))
         writeIFD(ifd0, offsets: ifd0Offsets)
         writeIFD(exif, offsets: exifOffsets)
+        if !gpsEntries.isEmpty { writeIFD(gpsEntries, offsets: gpsOffsets) }
         func place(_ entries: [PlannedEntry], offsets: [UInt16: UInt32]) {
             for entry in entries where entry.payload.count > 4 {
                 guard let offset = offsets[entry.tag] else { continue }
@@ -579,6 +956,7 @@ final class PHOTOTests: XCTestCase {
         }
         place(ifd0, offsets: ifd0Offsets)
         place(exif, offsets: exifOffsets)
+        place(gpsEntries, offsets: gpsOffsets)
 
         var segment: [UInt8] = [0xFF, 0xE1]
         let length = UInt16(2 + 6 + tiff.count)
@@ -590,6 +968,10 @@ final class PHOTOTests: XCTestCase {
     }
 
     private func splicedEXIF(segment: Data, into jpeg: Data) -> Data {
+        spliced(segment: segment, into: jpeg)
+    }
+
+    private func spliced(segment: Data, into jpeg: Data) -> Data {
         var result = [UInt8](jpeg)
         guard result.count > 6, result[0] == 0xFF, result[1] == 0xD8 else { return jpeg }
         var insertAt = 2
@@ -601,11 +983,116 @@ final class PHOTOTests: XCTestCase {
         return Data(result)
     }
 
+    /// Minimal Photoshop-IRB APP13 segment wrapping IPTC-IIM records, as
+    /// produced by agencies/news wires. Deterministic for byte searches.
+    private func iptcAPP13Segment() -> Data {
+        func record(_ dataset: UInt8, _ value: String) -> [UInt8] {
+            var bytes: [UInt8] = [0x1C, 2, dataset, 0, UInt8(value.utf8.count)]
+            bytes.append(contentsOf: value.utf8)
+            return bytes
+        }
+        var iptc: [UInt8] = []
+        iptc.append(contentsOf: record(5, "Test Object"))
+        iptc.append(contentsOf: record(25, "Tunis"))
+        iptc.append(contentsOf: record(25, "portrait"))
+        iptc.append(contentsOf: record(55, "20260102"))
+        iptc.append(contentsOf: record(80, "A. Photographer"))
+        iptc.append(contentsOf: record(105, "Headline One"))
+        iptc.append(contentsOf: record(110, "Agency Credit"))
+        iptc.append(contentsOf: record(115, "Source Desk"))
+        iptc.append(contentsOf: record(120, "Caption from IPTC stays."))
+        iptc.append(contentsOf: record(116, "(c) Tester"))
+
+        var irb: [UInt8] = [0x38, 0x42, 0x49, 0x4D, 0x04, 0x04, 0x00, 0x00] // "8BIM", resource 0x0404, empty Pascal name padded to even
+        for shift in stride(from: 24, to: -8, by: -8) {
+            irb.append(UInt8((iptc.count >> shift) & 0xFF))
+        }
+        irb.append(contentsOf: iptc)
+        if iptc.count % 2 != 0 { irb.append(0) }
+
+        var segment: [UInt8] = [0xFF, 0xED]
+        let payload = Array("Photoshop 3.0\u{0}".utf8) + irb
+        let length = UInt16(payload.count + 2)
+        segment.append(UInt8((length >> 8) & 0xFF))
+        segment.append(UInt8(length & 0xFF))
+        segment.append(contentsOf: payload)
+        return Data(segment)
+    }
+
     private func scanBytes(of data: Data) -> Data {
         let bytes = [UInt8](data)
         for index in 0..<(bytes.count - 1) where bytes[index] == 0xFF && bytes[index + 1] == 0xDA {
             return Data(bytes[index...])
         }
         return Data()
+    }
+
+    // MARK: - Benchmarks (v1.1 §7)
+
+    func testBenchmarkIngestThumbnailsReopenExport() async throws {
+        let benchRoot = tempRoot.appendingPathComponent("bench", isDirectory: true)
+        let folder = benchRoot.appendingPathComponent("photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let count = 240
+        for index in 0..<count {
+            try writeJPEG(url: folder.appendingPathComponent(String(format: "DSC%04d.jpg", index)), width: 320, height: 240)
+        }
+
+        let dbURL = benchRoot.appendingPathComponent("bench.sqlite3")
+        let store = try CatalogStore(url: dbURL)
+        let ingestStart = Date()
+        let summary = try await IngestService.scan(folderURL: folder, volumeRootOverride: benchRoot, store: store)
+        let ingestSeconds = Date().timeIntervalSince(ingestStart)
+        XCTAssertEqual(summary.filesIndexed, count)
+
+        let assets = try await store.assets()
+        XCTAssertEqual(assets.count, count)
+        let cache = PreviewCache(directory: benchRoot.appendingPathComponent("bench-cache", isDirectory: true), maxBytes: 64 * 1024 * 1024)
+        let thumbStart = Date()
+        var thumbs = 0
+        for asset in assets {
+            let url = benchRoot.appendingPathComponent(asset.relativePath)
+            if cache.image(for: asset, sourceURL: url, maxPixelSize: 320) != nil { thumbs += 1 }
+        }
+        let thumbSeconds = Date().timeIntervalSince(thumbStart)
+        XCTAssertEqual(thumbs, count)
+
+        await store.close()
+        let reopenStart = Date()
+        let reopened = try CatalogStore(url: dbURL)
+        let reopenedAssets = try await reopened.assets()
+        let reopenSeconds = Date().timeIntervalSince(reopenStart)
+        XCTAssertEqual(reopenedAssets.count, count)
+        await reopened.close()
+
+        let items = assets.prefix(24).map { asset in
+            ExportJobItem(asset: asset, sourceURL: benchRoot.appendingPathComponent(asset.relativePath), available: true, metadata: PhotoMetadata(), adjustments: Adjustments(), existingXMPPacket: nil)
+        }
+        let preset = ExportPreset(id: "bench", name: "Bench", maxBytes: 1_000_000, maxDimension: 320)
+        let exportStart = Date()
+        let report = ExportService.export(items: Array(items), destination: benchRoot.appendingPathComponent("out", isDirectory: true), preset: preset)
+        let exportSeconds = Date().timeIntervalSince(exportStart)
+        XCTAssertEqual(report.exportedCount, 24)
+
+        let lines = [
+            "PHOTO benchmarks (CI, macos-15 arm64)",
+            "files: \(count) synthetic 320x240 JPEGs indexed in place",
+            String(format: "ingest scan + SHA-256: %.2fs (%.0f files/s)", ingestSeconds, Double(count) / max(ingestSeconds, 0.001)),
+            String(format: "thumbnail burst 320px via PreviewCache: %.2fs", thumbSeconds),
+            String(format: "catalog close + reopen + list \(count): %.2fs", reopenSeconds),
+            String(format: "export 24 verified JPEGs (max 1 MB): %.2fs", exportSeconds),
+        ]
+        let text = lines.joined(separator: "\n")
+        print(text)
+        if let runnerTemp = ProcessInfo.processInfo.environment["RUNNER_TEMP"] {
+            try? text.write(toFile: (runnerTemp as NSString).appendingPathComponent("photo-benchmarks.txt"), atomically: true, encoding: .utf8)
+        }
+        try? text.write(toFile: (NSTemporaryDirectory() as NSString).appendingPathComponent("photo-benchmarks.txt"), atomically: true, encoding: .utf8)
+        // Generous regression budgets for shared CI runners. Tighten once
+        // a local Apple Silicon baseline exists (docs/14-v11-benchmarks.md).
+        XCTAssertLessThan(ingestSeconds, 60, "ingest budget exceeded")
+        XCTAssertLessThan(thumbSeconds, 60, "thumbnail budget exceeded")
+        XCTAssertLessThan(reopenSeconds, 30, "reopen budget exceeded")
+        XCTAssertLessThan(exportSeconds, 60, "export budget exceeded")
     }
 }
