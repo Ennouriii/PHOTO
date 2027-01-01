@@ -214,7 +214,7 @@ public actor CatalogStore {
             throw CatalogError.message("Could not open catalog at \(url.path): \(message)")
         }
         dbHandle.pointer = handle
-        sqlite3_busy_timeout(db, 5000)
+        sqlite3_busy_timeout(handle, 5000)
         try exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
         let version = try queryInt("PRAGMA user_version")
         if version == 0 {
