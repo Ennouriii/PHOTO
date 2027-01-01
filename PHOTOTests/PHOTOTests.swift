@@ -214,11 +214,53 @@ final class PHOTOTests: XCTestCase {
 
     func testCatalogCacheFileRecordsRemoveAndClear() async throws {
         let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog-cache.sqlite3"))
-        try await store.recordCacheFile(assetID: "a1", kind: "preview", relativePath: "k1.jpg", byteSize: 100, width: 10, height: 8, sourceFingerprint: "fp1")
+        try await store.recordCacheFile(assetID: "a1", kind: "thumb512", relativePath: "k1.jpg", byteSize: 100, width: 10, height: 8, sourceFingerprint: "fp1")
         try await store.removeCacheFile(relativePath: "k1.jpg")
-        try await store.recordCacheFile(assetID: "a1", kind: "preview", relativePath: "k2.jpg", byteSize: 120, width: 12, height: 9, sourceFingerprint: "fp2")
+        try await store.recordCacheFile(assetID: "a1", kind: "thumb512", relativePath: "k2.jpg", byteSize: 120, width: 12, height: 9, sourceFingerprint: "fp2")
         let cleared = try await store.clearCacheFiles()
         XCTAssertEqual(cleared, 1)
+    }
+
+    // MARK: - Volume recognition (v1.1 §4)
+
+    func testVolumeRefreshRecognizesMovedRenamedAndOffline() async throws {
+        let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog-vol.sqlite3"))
+        let rootA = tempRoot.appendingPathComponent("SSD-A", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootA, withIntermediateDirectories: true)
+        let candidateA = VolumeCandidate(volumeUUID: "UUID-1", name: "SSD", rootPath: rootA.path)
+        let volumeID = try await store.registerVolume(candidateA)
+        XCTAssertEqual(VolumeIdentity.markerUUID(at: rootA), "UUID-1")
+
+        // Same physical volume reconnected elsewhere, renamed.
+        let rootB = tempRoot.appendingPathComponent("SSD-B", isDirectory: true)
+        try FileManager.default.createDirectory(at: rootB, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(
+            at: rootA.appendingPathComponent(".photo-volume.json"),
+            to: rootB.appendingPathComponent(".photo-volume.json")
+        )
+        var candidateB = VolumeCandidate(volumeUUID: "UUID-1", name: "Archive SSD", rootPath: rootB.path)
+        let report = try await store.refreshVolumesFromMounted([candidateB])
+        XCTAssertEqual(report.recognized, 1)
+        XCTAssertEqual(report.moved, 1)
+        XCTAssertEqual(report.renamed, 1)
+        XCTAssertEqual(report.offline, 0)
+        let volumes = try await store.volumes()
+        XCTAssertEqual(volumes.first?.id, volumeID)
+        XCTAssertEqual(volumes.first?.rootPath, rootB.path)
+        XCTAssertEqual(volumes.first?.name, "Archive SSD")
+        XCTAssertEqual(volumes.first?.isOnlineCached, true)
+
+        // Marker-only recognition when no filesystem UUID is available.
+        candidateB.volumeUUID = nil
+        let report2 = try await store.refreshVolumesFromMounted([candidateB])
+        XCTAssertEqual(report2.recognized, 1)
+        XCTAssertEqual(report2.moved, 0)
+
+        // Unmounted: marked offline, catalog remains readable.
+        let report3 = try await store.refreshVolumesFromMounted([])
+        XCTAssertEqual(report3.offline, 1)
+        let after = try await store.volumes()
+        XCTAssertEqual(after.first?.isOnlineCached, false)
     }
 
     // MARK: - Metadata round-trips (v1.1 §3)
@@ -275,7 +317,7 @@ final class PHOTOTests: XCTestCase {
           <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" xmlns:acme="http://example.com/acme/">
             <rdf:Description rdf:about="" xmp:Rating="3" xmp:Label="Blue" photoshop:Headline="Original headline" aux:Lens="XF 50mm f/2" acme:Custom="keep-me">
               <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Original caption.</rdf:li></rdf:Alt></dc:description>
-              <dc:creator><rdf:Seq><rdf:li>A. Photographer</rdf:Seq></dc:creator>
+              <dc:creator><rdf:Seq><rdf:li>A. Photographer</rdf:li></rdf:Seq></dc:creator>
               <dc:rights><rdf:Alt><rdf:li xml:lang="x-default">(c) Tester</rdf:li></rdf:Alt></dc:rights>
               <dc:subject><rdf:Bag><rdf:li>Tunis</rdf:li><rdf:li>street</rdf:li></rdf:Bag></dc:subject>
               <acme:Note>do-not-touch</acme:Note>

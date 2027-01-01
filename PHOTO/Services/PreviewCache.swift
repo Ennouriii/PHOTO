@@ -20,7 +20,13 @@ public final class PreviewCache: @unchecked Sendable {
         public var sourceFingerprint: String
     }
 
-    public static let kind = "preview"
+    /// cache_files.kind values constrained by the schema CHECK list.
+    public static func kind(forMaxPixelSize maxPixelSize: Int) -> String {
+        if maxPixelSize <= 256 { return "thumb256" }
+        if maxPixelSize <= 512 { return "thumb512" }
+        if maxPixelSize <= 1600 { return "preview1600" }
+        return "preview2560"
+    }
 
     public let directory: URL
     /// Maximum total cache size in bytes; 0 means unlimited.
@@ -52,9 +58,9 @@ public final class PreviewCache: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        let liveStat = try? FileFingerprint.stat(url: sourceURL)
-        let size = liveStat?.size ?? asset.fileSize
-        let mtimeNS = liveStat?.mtimeNS ?? asset.mtimeNS
+        let live = liveStat(path: sourceURL.path)
+        let size = live?.size ?? asset.fileSize
+        let mtimeNS = live?.mtimeNS ?? asset.mtimeNS
         let key = cacheKey(sourcePath: sourceURL.path, size: size, mtimeNS: mtimeNS, maxPixelSize: maxPixelSize)
         let fileName = "\(key).jpg"
         let fileURL = directory.appendingPathComponent(fileName)
@@ -71,7 +77,7 @@ public final class PreviewCache: @unchecked Sendable {
             store(data: data, at: fileURL)
             onRecord?(RecordedEntry(
                 assetID: asset.id,
-                kind: Self.kind,
+                kind: Self.kind(forMaxPixelSize: maxPixelSize),
                 relativePath: fileName,
                 byteSize: Int64(data.count),
                 width: generated.width,
@@ -101,6 +107,16 @@ public final class PreviewCache: @unchecked Sendable {
     }
 
     // MARK: - Internals (lock held)
+
+    /// Fresh stat via FileManager attributes. (URL resource values can be
+    /// cached per URL instance and would hide a just-replaced source file.)
+    private func liveStat(path: String) -> (size: Int64, mtimeNS: Int64)? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = (attributes[.size] as? NSNumber)?.int64Value,
+              let date = attributes[.modificationDate] as? Date
+        else { return nil }
+        return (size, Int64((date.timeIntervalSince1970 * 1_000_000_000).rounded()))
+    }
 
     private func cacheKey(sourcePath: String, size: Int64, mtimeNS: Int64, maxPixelSize: Int) -> String {
         let material = "v1|\(sourcePath)|\(size)|\(mtimeNS)|\(maxPixelSize)"

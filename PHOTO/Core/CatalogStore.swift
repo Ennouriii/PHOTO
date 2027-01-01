@@ -344,14 +344,20 @@ public actor CatalogStore {
 
     public func registerVolume(_ candidate: VolumeCandidate) throws -> String {
         let now = ISO8601Clock.nowString()
+        func stampMarker() {
+            guard let uuid = candidate.volumeUUID else { return }
+            VolumeIdentity.writeMarkerIfAbsent(uuid: uuid, at: URL(fileURLWithPath: candidate.rootPath))
+        }
         if let uuid = candidate.volumeUUID {
             if let existing = try volumeID(condition: "volume_uuid = ?", bind: uuid) {
                 try updateVolume(id: existing, candidate: candidate, now: now)
+                stampMarker()
                 return existing
             }
         }
         if let existing = try volumeID(condition: "root_path = ?", bind: candidate.rootPath) {
             try updateVolume(id: existing, candidate: candidate, now: now)
+            stampMarker()
             return existing
         }
 
@@ -372,6 +378,7 @@ public actor CatalogStore {
         bindText(stmt, 8, now)
         bindText(stmt, 9, now)
         try stepDone(stmt)
+        stampMarker()
         return id
     }
 
@@ -400,6 +407,65 @@ public actor CatalogStore {
         bindText(stmt, 7, now)
         bindText(stmt, 8, id)
         try stepDone(stmt)
+    }
+
+    public struct VolumeRefreshReport: Sendable, Equatable {
+        public var recognized: Int = 0
+        public var moved: Int = 0
+        public var renamed: Int = 0
+        public var offline: Int = 0
+        public init() {}
+    }
+
+    /// Reconciles stored volumes with currently mounted candidates.
+    /// Recognition order per candidate: filesystem UUID, then marker UUID
+    /// (from `.photo-volume.json` at the candidate root), then — only when
+    /// neither side conflicts — identical root path. Matched volumes are
+    /// marked online with name/root refreshed (moves and renames are
+    /// reported, never silent); previously-online volumes with no
+    /// candidate are marked offline. The catalog stays fully usable for
+    /// offline volumes; no checksums are computed here.
+    @discardableResult
+    public func refreshVolumesFromMounted(_ candidates: [VolumeCandidate]) throws -> VolumeRefreshReport {
+        var report = VolumeRefreshReport()
+        let stored = try volumes()
+        var matchedIDs = Set<String>()
+        let now = ISO8601Clock.nowString()
+
+        for candidate in candidates {
+            let markerUUID = VolumeIdentity.markerUUID(at: URL(fileURLWithPath: candidate.rootPath))
+            var match: VolumeRecord?
+            if let uuid = candidate.volumeUUID {
+                match = stored.first { $0.volumeUUID == uuid }
+            }
+            if match == nil, let markerUUID {
+                match = stored.first { $0.volumeUUID == markerUUID }
+            }
+            if match == nil {
+                match = stored.first {
+                    $0.rootPath == candidate.rootPath
+                        && ($0.volumeUUID == nil || candidate.volumeUUID == nil || $0.volumeUUID == candidate.volumeUUID)
+                }
+            }
+            guard let existing = match, !matchedIDs.contains(existing.id) else { continue }
+            matchedIDs.insert(existing.id)
+            try updateVolume(id: existing.id, candidate: candidate, now: now)
+            if let uuid = candidate.volumeUUID {
+                VolumeIdentity.writeMarkerIfAbsent(uuid: uuid, at: URL(fileURLWithPath: candidate.rootPath))
+            }
+            report.recognized += 1
+            if existing.rootPath != candidate.rootPath { report.moved += 1 }
+            if existing.name != candidate.name { report.renamed += 1 }
+        }
+
+        for volume in stored where !matchedIDs.contains(volume.id) && volume.isOnlineCached {
+            let stmt = try prepare("UPDATE volumes SET is_online = 0 WHERE id = ?")
+            defer { sqlite3_finalize(stmt) }
+            bindText(stmt, 1, volume.id)
+            try stepDone(stmt)
+            report.offline += 1
+        }
+        return report
     }
 
     public func volumes() throws -> [VolumeRecord] {

@@ -357,6 +357,7 @@ private struct IngestSectionView: View {
                     Button("Scan Folder in Place…") { state.scanFolderInPlace() }
                         .buttonStyle(.borderedProminent)
                     Button("Copy-Ingest from Card…") { state.copyIngestFromCard() }
+                    Button("Refresh Volume Status") { Task { await state.refreshMountedVolumes() } }
                 }
 
                 Divider()

@@ -77,7 +77,7 @@ final class AppState: ObservableObject {
             store: store
         )
         refreshCacheSize()
-        Task { await reload() }
+        Task { await reload(); await refreshMountedVolumes() }
     }
 
     // MARK: - Derived
@@ -134,6 +134,22 @@ final class AppState: ObservableObject {
             statusMessage = "Catalog reload failed: \(error.localizedDescription)"
         }
         refreshCacheSize()
+    }
+
+    /// Matches registered volumes against currently mounted ones:
+    /// reconnected SSDs are recognised (moves/renames applied), unmounted
+    /// volumes are flagged offline. Called at launch and on demand.
+    func refreshMountedVolumes() async {
+        let candidates = VolumeIdentity.mountedCandidates()
+        do {
+            let report = try await store.refreshVolumesFromMounted(candidates)
+            await reload()
+            if report.moved > 0 || report.renamed > 0 || report.offline > 0 {
+                statusMessage = "Volumes refreshed: \(report.recognized) recognised, \(report.moved) moved, \(report.renamed) renamed, \(report.offline) now offline."
+            }
+        } catch {
+            statusMessage = "Volume refresh failed: \(error.localizedDescription)"
+        }
     }
 
     func select(_ asset: AssetRecord) {
