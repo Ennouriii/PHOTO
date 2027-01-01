@@ -70,8 +70,8 @@ unknown-field-preserving XMP writer were audited and are **not** implicated.
   record, applied last in-pipeline (straighten about the centre, then
   crop in the straightened frame). The crop aspect lock defaults on
   and is enforced both at edit time and at render time against the
-  true frame aspect. The v1 geometry UI is slider-driven; an
-  interactive overlay editor remains future work.
+  true frame aspect. (The interactive overlay editor landed in v1.4 — see
+  the addendum below.)
 - **P3 IPTC metadata** (`docs/20`): `PhotoMetadata` gained the full
   IPTC Core set plus the mapped Extension fields (LocationShown
   structure, PersonInImage, OrganisationInImageName, release
@@ -89,3 +89,34 @@ unknown-field-preserving XMP writer were audited and are **not** implicated.
   is the on-Mac CIRAWFilter measurement via the fixture-gated tests.
   A lossy-compressed RAF sample is still wanted (LibRaw cannot open
   that variant at all). Synthetic RAF fixtures cannot close this.
+
+
+## Addendum: v1.4 UX pass (owner feedback)
+
+Owner-reported pain points after v1.3.0, fixed in 1.4.0:
+
+- **Import unclear** → numbered Lightroom-style panels (Source /
+  Destination / Review) with summaries; review screen gains a
+  Destination sidebar; volumes/relink tucked into a maintenance
+  disclosure.
+- **Loupe "not 100%"** → the old percentage was relative to Fit. Now
+  Fit / actual 100% / Fill modes (`LoupeZoomMode`), Space opens in Fit
+  centred, double-click toggles Fit ⇄ 100%, and the loupe loads the
+  full 4416 px embedded preview so 100% is native pixels.
+- **Refine very slow** → previews decode at preview size (CIRAW
+  `scaleFactor`, ImageIO thumbnails), decoded sources are cached by
+  (file, decode-time adjustments), filters run at the preview extent,
+  and the scheduler serializes renders (40 ms debounce, 1024 px fast
+  pass + 1600 px settled pass). Export still renders natively.
+- **Geometry crops when straightening** → root cause: with a full
+  frame and the aspect lock on, `normalizedCropRect` forced
+  `height = width / rotatedAspect`, cropping top/bottom after any
+  rotation. A full-frame crop now stays full; explicit crops apply
+  fractions to the straightened canvas while the lock targets the
+  camera aspect (`normalizedCropRect(canvasAspect:targetAspect:)` —
+  equal fractions preserve pixel aspect). Interactive crop overlay
+  (move/resize handles, thirds grid, angle handle, aspect presets),
+  straighten ±45°.
+- **Export missing full-size JPEG 100%** → new seed preset; a quality
+  floor of 1.0 is an exact single encode at quality 1.0, native size.
+- Cull unchanged by request; Settings deferred.
