@@ -331,7 +331,10 @@ public enum MetadataService {
     }
 
     private static func description(in document: XMLDocument) throws -> XMLElement {
-        if let existing = descriptions(in: document).first { return existing }
+        if let existing = descriptions(in: document).first {
+            ensureStandardNamespaces(on: existing)
+            return existing
+        }
         guard let root = document.rootElement() else {
             throw MetadataError.message("XMP document has no root element")
         }
@@ -347,7 +350,32 @@ public enum MetadataService {
         let about = XMLNode.attribute(withName: "rdf:about", uri: NS.rdf, stringValue: "") as! XMLNode
         description.addAttribute(about)
         rdfElement.addChild(description)
+        ensureStandardNamespaces(on: description)
         return description
+    }
+
+    /// Foundation's serializer emits qualified names for nodes we create but
+    /// does not invent `xmlns:` declarations for them, which would produce
+    /// XML that no namespace-aware parser accepts. Declare every prefix we
+    /// write on the Description we modify (skipping any already declared on
+    /// the element itself).
+    private static func ensureStandardNamespaces(on element: XMLElement) {
+        ensureNamespace(on: element, prefix: "rdf", uri: NS.rdf)
+        ensureNamespace(on: element, prefix: "xmp", uri: NS.xmp)
+        ensureNamespace(on: element, prefix: "dc", uri: NS.dc)
+        ensureNamespace(on: element, prefix: "photoshop", uri: NS.photoshop)
+        ensureNamespace(on: element, prefix: "lr", uri: NS.lightroom)
+    }
+
+    private static func ensureNamespace(on element: XMLElement, prefix: String, uri: String) {
+        if element.namespace(forPrefix: prefix) != nil { return }
+        let node = XMLNode.namespace(withName: prefix, uri: uri) as! XMLNode
+        element.addNamespace(node)
+    }
+
+    private static func prefix(of qualifiedName: String) -> String? {
+        guard let colon = qualifiedName.firstIndex(of: ":") else { return nil }
+        return String(qualifiedName[..<colon])
     }
 
     private static func allElements(in node: XMLNode) -> [XMLElement] {
@@ -407,6 +435,9 @@ public enum MetadataService {
     }
 
     private static func setAttribute(on element: XMLElement, qualifiedName: String, uri: String, localName: String, value: String?) throws {
+        if let prefix = prefix(of: qualifiedName) {
+            ensureNamespace(on: element, prefix: prefix, uri: uri)
+        }
         for attribute in element.attributes ?? [] where attribute.localName == localName && attribute.uri == uri {
             if let name = attribute.name {
                 element.removeAttribute(forName: name)
@@ -420,6 +451,10 @@ public enum MetadataService {
     }
 
     private static func setBag(on element: XMLElement, qualifiedName: String, uri: String, localName: String, values: [String], useAlt: Bool) throws {
+        if let prefix = prefix(of: qualifiedName) {
+            ensureNamespace(on: element, prefix: prefix, uri: uri)
+        }
+        ensureNamespace(on: element, prefix: "rdf", uri: NS.rdf)
         for (index, childNode) in (element.children ?? []).enumerated().reversed() {
             if let old = childNode as? XMLElement, old.localName == localName, old.uri == uri {
                 element.removeChild(at: index)

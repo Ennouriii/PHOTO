@@ -105,6 +105,7 @@ final class PHOTOTests: XCTestCase {
         XCTAssertEqual(summary.filesIndexed, 2)
         let assets = try await store.assets()
         XCTAssertEqual(assets.count, 2)
+        XCTAssertTrue(assets.contains { $0.cameraModel == "X-H2S" }, "stored models=\(assets.map { $0.cameraModel ?? "<nil>" }) makes=\(assets.map { $0.cameraMake ?? "<nil>" }) direct=\(String(describing: BrowsePipeline.readImageMetadata(url: folder.appendingPathComponent("DSC0002.jpg"))))")
         let fuji = try XCTUnwrap(assets.first { $0.cameraModel == "X-H2S" })
         XCTAssertNotNil(fuji.cameraBodyID)
         XCTAssertEqual(fuji.captureTime?.contains("2026-01-02"), true)

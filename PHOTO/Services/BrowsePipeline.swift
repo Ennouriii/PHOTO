@@ -104,8 +104,8 @@ public enum BrowsePipeline {
         }
 
         return ImageFileMetadata(
-            make: string(tiff, "Make"),
-            model: string(tiff, "Model"),
+            make: string(tiff, "Make") ?? string(exif, "Make"),
+            model: string(tiff, "Model") ?? string(exif, "Model"),
             captureTime: rawCapture.flatMap(convertEXIFDate),
             width: int(properties, "PixelWidth"),
             height: int(properties, "PixelHeight"),
