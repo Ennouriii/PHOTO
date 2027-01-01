@@ -1,25 +1,109 @@
-name: Build EQMacEduc
+name: PHOTO CI
 
 on:
   workflow_dispatch:
   push:
     branches:
       - main
+      - 'arena/**'
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+  pull_request:
+
+concurrency:
+  group: photo-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   build:
     name: Build macOS Application
     runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      OUT: ${{ github.workspace }}/build/ci
 
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
 
-      - name: Show macOS version
-        run: sw_vers
+      - name: Report toolchain versions
+        run: |
+          mkdir -p "$OUT"
+          {
+            echo "## PHOTO M1 toolchain"
+            echo ""
+            echo '```text'
+            sw_vers
+            xcodebuild -version
+            swift --version
+            rustc --version
+            cargo --version
+            echo "active Rust toolchain: $(rustup show active-toolchain 2>/dev/null || echo unavailable)"
+            xcrun --show-sdk-version
+            echo '```'
+          } | tee "$OUT/versions.txt" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Show Xcode version
-        run: xcodebuild -version
+      - name: Rust unit tests
+        run: |
+          set -o pipefail
+          cargo test --manifest-path Rust/photocore/Cargo.toml 2>&1 | tee "$OUT/rust-tests.txt"
 
-      - name: List project files
-        run: ls -la
+      - name: Compile app and tests
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project PHOTO.xcodeproj \
+            -scheme PHOTO \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build/dd 2>&1 | tee "$OUT/compile.txt"
+
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
+            -project PHOTO.xcodeproj \
+            -scheme PHOTO \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build/dd \
+            -parallel-testing-enabled NO 2>&1 | tee "$OUT/unit-tests.txt"
+
+      - name: Launch smoke test and screenshot
+        run: |
+          set -o pipefail
+          chmod +x scripts/ci-screenshot.sh
+          scripts/ci-screenshot.sh \
+            build/dd/Build/Products/Debug/PHOTO.app \
+            "$OUT/shots/PHOTO-M1.png" 2>&1 | tee "$OUT/screenshot.txt"
+
+      - name: Upload launch screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PHOTO-M1-screenshot
+          path: ${{ env.OUT }}/shots/PHOTO-M1.png
+          if-no-files-found: warn
+
+      - name: Publish M1 report
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo ""
+            echo "## PHOTO M1 result"
+            echo ""
+            echo "- Job status: $JOB_STATUS"
+            echo "- Rust tests: see rust-tests.txt in the workflow log"
+            echo "- Xcode build/tests: see compile.txt and unit-tests.txt in the workflow log"
+            echo "- Launch screenshot: PHOTO-M1-screenshot artifact"
+            if [[ -f "$OUT/unit-tests.txt" ]]; then
+              echo ""
+              echo '```text'
+              grep -E "Test Suite .* (passed|failed)|Executed [0-9]+ test|** TEST" "$OUT/unit-tests.txt" | tail -20 || true
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
