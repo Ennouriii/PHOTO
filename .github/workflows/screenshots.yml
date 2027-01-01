@@ -1,0 +1,65 @@
+name: Screenshots
+
+# Captures one screenshot per workflow section (scripts/screenshot-tour.sh)
+# and commits them to docs/screenshots/ so the README and the GitHub Pages
+# site always show the current UI. Run manually with workflow_dispatch, or
+# automatically on pushes to main that touch the UI or the tour itself.
+# Bot commits only touch docs/screenshots/**, which the path filter below
+# ignores, so there is no retrigger loop (commits also carry [skip ci]).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'PHOTO/**'
+      - 'scripts/screenshot-tour.sh'
+      - 'scripts/make-demo-photos.swift'
+      - '.github/workflows/screenshots.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  tour:
+    name: Capture section screenshots
+    runs-on: macos-15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build PHOTO (Debug, ad-hoc)
+        run: |
+          xcodebuild build-for-testing \
+            -project PHOTO.xcodeproj \
+            -scheme PHOTO \
+            -configuration Debug \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build/dd \
+            CODE_SIGN_IDENTITY=- CODE_SIGNING_REQUIRED=NO 2>&1 | tail -5
+          APP_PATH="$(find build/dd/Build/Products/Debug -maxdepth 1 -name 'PHOTO.app' | head -1)"
+          echo "APP_PATH=$APP_PATH" >> "$GITHUB_ENV"
+          test -n "$APP_PATH"
+
+      - name: Capture section screenshots
+        run: scripts/screenshot-tour.sh "$APP_PATH" docs/screenshots
+
+      - name: Upload screenshots artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PHOTO-screenshots
+          path: docs/screenshots/*.png
+          if-no-files-found: warn
+
+      - name: Commit screenshots
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshots
+          if git diff --cached --quiet; then
+            echo "Screenshots unchanged."
+            exit 0
+          fi
+          git commit -m "docs: update section screenshots [skip ci]"
+          git push origin HEAD:"${{ github.ref_name }}"

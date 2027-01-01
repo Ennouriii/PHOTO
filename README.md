@@ -1,49 +1,78 @@
-# PHOTO
+<div align="center">
+  <img src="docs/assets/logo.svg" width="96" height="96" alt="PHOTO logo">
+  <h1>PHOTO</h1>
+  <p><strong>A native macOS photo manager that treats your originals as sacred.</strong></p>
+  <p>
+    <a href="https://github.com/Ennouriii/PHOTO/actions/workflows/build.yml"><img src="https://github.com/Ennouriii/PHOTO/actions/workflows/build.yml/badge.svg" alt="CI"></a>
+    <a href="https://github.com/Ennouriii/PHOTO/releases"><img src="https://img.shields.io/github/v/release/Ennouriii/PHOTO" alt="Latest release"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Ennouriii/PHOTO" alt="License: MIT"></a>
+    <img src="https://img.shields.io/badge/macOS-15%2B-2f80ed" alt="macOS 15+">
+    <img src="https://img.shields.io/badge/Swift-6-f05138" alt="Swift 6">
+    <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-555555" alt="Apple Silicon arm64">
+  </p>
+</div>
 
-A native macOS photo manager for Apple Silicon. PHOTO indexes originals
-**in place** on your drives (including external SSDs), keeps a portable
-SQLite catalog, writes metadata to XMP sidecars / embedded XMP without ever
-silently overwriting an original, and never full-decodes RAW files while
-browsing.
+PHOTO indexes originals **in place** on your drives — including external SSDs —
+keeps a portable SQLite catalog, writes metadata to XMP sidecars / embedded XMP
+without ever silently overwriting an original, and never full-decodes RAW files
+while browsing.
+
+<div align="center">
+  <img src="docs/screenshots/browse.png" alt="PHOTO Browse — contact sheet of embedded previews" width="860">
+</div>
+
+## Why PHOTO
 
 - **Offline-first.** No accounts, no cloud, no subscriptions, no AI features.
-- **Originals are sacred.** Metadata writes are atomic (backup → temp →
-  verify → replace). Ingest copies are SHA-256 verified before indexing.
-  Relinking across moved/renamed volumes is evidence-scored and confirmed
-  by you — never guessed.
-- **Browse ≠ Refine.** Browsing reads embedded previews through ImageIO
-  (zero full RAW decodes, asserted in tests). Full decoding happens only
-  in Refine, where the OS `CIRAWFilter` (RAW 9 on current macOS) renders
-  the adjustment stack.
-- **Verified exports.** JPEG exports search quality against a hard floor
-  and a byte cap, embed XMP, carry the source EXIF segment (with pixel
-  dimensions patched to the delivered size), and are re-read from disk to
-  verify what was written. If the cap can't be met at the floor quality,
-  PHOTO says so instead of lying.
+- **Originals are sacred.** Metadata writes are atomic (backup → temp → verify →
+  replace). Ingest copies are SHA-256 verified before indexing. Relinking across
+  moved/renamed volumes is evidence-scored and confirmed by you — never guessed.
+- **Browse ≠ Refine.** Browsing reads embedded previews through ImageIO (zero
+  full RAW decodes, asserted in tests). Full decoding happens only in Refine,
+  where the OS `CIRAWFilter` renders the adjustment stack.
+- **Verified exports.** JPEG exports search quality against a hard floor and a
+  byte cap, embed XMP, carry the source EXIF segment (pixel dimensions patched
+  to the delivered size), and are re-read from disk to verify what was written.
+  If the cap can't be met at the floor quality, PHOTO says so instead of lying.
 
-## What's new in 1.1
+## Features
 
-- **Persistent preview cache.** Embedded previews are cached on disk
-  (configurable directory/size, manual clear) and served even with the
-  SSD disconnected; a changed source file never serves a stale preview.
-  The cache is an accelerator only — originals remain the only copies.
-- **Volume auto-recognition.** Reconnected SSDs are recognised by
-  filesystem UUID / PHOTO marker file at launch; moves and renames are
-  reported, unmounted volumes flag offline cleanly, and the catalog
-  stays fully usable with drives disconnected.
-- **Batch culling.** Right-click thumbnails to build a batch and apply
-  stars/flags/labels to all of it at once. Offline photos are updated
-  in the catalog immediately and their files are written when the
-  volume reconnects — queued writes are never lost.
-- **Delivery exports.** New 5 MB / 10 MB / 20 MB presets, filename
-  templates (`{name}`, `{seq}`, `{date}`, `{ext}`), a remembered export
-  folder, and live progress with cancellation.
-- **Metadata integrity suite.** Automated round-trip tests prove
-  read → modify one field → write → re-read preserves unrelated
-  EXIF/IPTC/GPS/XMP data, including unknown fields from other tools
-  (JPEG and RAW sidecars independently).
-- **Benchmarks.** Ingest, thumbnail, catalog-reopen and export timings
-  run in CI as regression budgets (`docs/14-v11-benchmarks.md`).
+| | |
+|---|---|
+| **In-place indexing** | Scan folders where they live — internal drive or external SSD. Nothing is copied unless you ask. |
+| **Portable catalog** | One SQLite file (WAL, `synchronous=FULL`, FTS5) travels with your library and works fully offline. |
+| **Persistent preview cache** | Embedded previews cached on disk; served with the SSD disconnected, never stale, never a substitute for originals. |
+| **Volume auto-recognition** | SSDs are recognised by filesystem UUID / marker file after moves and renames; offline volumes flag cleanly. |
+| **Metadata integrity** | DOM-level XMP surgery preserves unknown namespaces and fields; EXIF/IPTC/GPS round-trip intact. Automated round-trip tests per format. |
+| **Batch culling** | Stars, pick/reject and colour labels for a whole selection at once — queued in the catalog offline, written to originals on reconnect. |
+| **Verified delivery** | Size-capped JPEGs (5/10/20 MB presets), filename templates, progress + cancellation, honest failure reporting. |
+| **Tiny footprint** | Native SwiftUI/AppKit, system SQLite, a ~1.7 MB DMG. No Electron, no cloud, no telemetry. |
+
+<div align="center">
+  <img src="docs/screenshots/cull.png" alt="Cull — batch rating and flags" width="430">
+  <img src="docs/screenshots/export.png" alt="Export &amp; Delivery — presets and templates" width="430">
+</div>
+
+## Quick start
+
+**Download (easiest):** grab the latest `PHOTO-<version>-arm64.dmg` from
+[Releases](https://github.com/Ennouriii/PHOTO/releases), open it, and drag
+`PHOTO.app` to Applications. The DMG is ad-hoc signed (no Developer ID yet): on
+first launch, **right-click the app and choose Open** to get past Gatekeeper.
+
+**Build from source:**
+
+```sh
+git clone https://github.com/Ennouriii/PHOTO.git
+cd PHOTO
+xcodebuild build-for-testing -project PHOTO.xcodeproj -scheme PHOTO \
+  -destination 'platform=macOS,arch=arm64' -derivedDataPath build/dd
+scripts/package-dmg.sh            # Release app + DMG in build/package/
+```
+
+Requires macOS 15+ · Xcode 16.4+ (Swift 6) · a stable Rust toolchain
+(`rustup default stable`). The Rust component is a small dependency-free static
+library behind a benchmark gate; the app falls back cleanly if it is absent.
 
 ## Workflow
 
@@ -54,55 +83,76 @@ browsing.
 | 03 Cull | Stars, pick/reject flags and colour labels. Picks live in the catalog (XMP has no pick flag — same as Lightroom); stars/reject/labels round-trip through XMP. |
 | 03.1 Refine | Full-decode adjustments: exposure, white balance, tone, sharpness and noise reduction, rendered by `CIRAWFilter`. Stored in the catalog per photo. |
 | 04 Metadata | Caption, headline, creator, copyright, keywords (flat + hierarchical), GPS. Unknown XMP fields and unknown colour labels from other tools are preserved verbatim. |
-| 05 Export & Delivery | Preset-driven verified JPEG export (size cap, quality floor, dimensions). |
-| Settings | Catalog backup/integrity check, camera-body registry, RAW resource packs (ICC/DCP/JSON/XMP/TXT ≤ 50 MB, licence + subject required, SHA-256 recorded), diagnostics. |
+| 05 Export & Delivery | Preset-driven verified JPEG export (size cap, quality floor, dimensions, filename templates), with progress and cancellation. |
+| Settings | Preview-cache controls, catalog backup/integrity check, camera-body registry, RAW resource packs (ICC/DCP/JSON/XMP/TXT ≤ 50 MB, licence + subject required, SHA-256 recorded), diagnostics. |
 
-## Requirements
+## What's new in 1.1
 
-- macOS 15 or later, Apple Silicon (the v1.0.0 build is arm64).
-- The DMG is ad-hoc signed (no Developer ID yet): on first launch,
-  right-click the app and choose **Open** to get past Gatekeeper.
+- **Persistent preview cache** — configurable directory/size, manual clear,
+  offline hits, stale-proof keys. The cache is an accelerator only; originals
+  remain the only copies.
+- **Volume auto-recognition** — reconnected SSDs are identified at launch;
+  moves and renames are reported instead of silently breaking paths.
+- **Batch culling** — apply ratings/flags/labels to a whole selection; offline
+  writes queue in the catalog and flush automatically on reconnect.
+- **Delivery upgrades** — 5/10/20 MB presets, `{name}{seq}{date}{ext}` filename
+  templates, remembered destination, progress + cancellation.
+- **Metadata round-trip suite** — proves one-field edits preserve everything
+  else (JPEG and RAW sidecars independently).
+- **Benchmarks & hardening** — CI performance budgets, hardened runtime,
+  LibRaw evaluation with an explicit adoption gate. Details:
+  [`docs/17-v11-status.md`](docs/17-v11-status.md).
 
-## Build from source
+## Architecture
 
-Requires Xcode 16.4+ (Swift 6) and a stable Rust toolchain
-(`rustup default stable`). The Rust component is a small dependency-free
-static library behind a benchmark gate; the app falls back cleanly if it
-is absent.
+Swift 6 + SwiftUI/AppKit. A single actor-owned SQLite catalog stores volumes
+(tiered identity: filesystem UUID, volume marker file, name), folders, assets
+(scan-in-place fingerprints), metadata cache, sidecars, adjustments, relink
+candidates and export presets. `MetadataService` performs DOM-level XMP
+surgery that preserves unknown namespaces/fields, plus byte-level JPEG
+APP1/EXIF handling. `RelinkScorer` combines identity/path/size/timestamp/
+fingerprint evidence (filename alone is never sufficient; SHA-256 is decisive).
+Browse renders embedded previews only; Refine is the single full-decode path.
+
+Start with [`docs/README.md`](docs/README.md) — risk register, schema,
+milestone criteria and the full decision history.
+
+## Documentation
+
+| Doc | Subject |
+|---|---|
+| [`docs/12-v1-status.md`](docs/12-v1-status.md) | v1.0.0 milestone evidence and honest limitations |
+| [`docs/14-v11-benchmarks.md`](docs/14-v11-benchmarks.md) | Performance budgets and measured CI figures |
+| [`docs/15-libraw-evaluation.md`](docs/15-libraw-evaluation.md) | LibRaw vs Apple RAW engine: licensing, RAF coverage, adoption gate |
+| [`docs/16-distribution.md`](docs/16-distribution.md) | Hardened runtime, Developer ID and notarization runbook |
+| [`docs/17-v11-status.md`](docs/17-v11-status.md) | v1.1 status vs. the original directive, milestone by milestone |
+
+## Development
 
 ```sh
-cargo test --manifest-path Rust/photocore/Cargo.toml
-xcodebuild build-for-testing -project PHOTO.xcodeproj -scheme PHOTO \
+cargo test --manifest-path Rust/photocore/Cargo.toml   # Rust bridge tests
+xcodebuild test -project PHOTO.xcodeproj -scheme PHOTO \
   -destination 'platform=macOS,arch=arm64' -derivedDataPath build/dd
-scripts/package-dmg.sh            # Release app + DMG in build/package/
 ```
 
-CI (GitHub Actions, `macos-15`) runs the Rust tests, the full Swift test
-suite, a launch screenshot smoke test, and DMG packaging on every push.
-Pushing a `v*` tag builds again and publishes a GitHub Release with the
-DMG attached.
+CI (GitHub Actions, `macos-15` arm64) runs the Rust tests, the full Swift suite
+(33 tests), a launch screenshot smoke test, section screenshots, and DMG
+packaging on every push. Pushing a `v*` tag builds again and publishes a GitHub
+Release with the DMG attached.
 
-## Architecture in one paragraph
-
-Swift 6 + SwiftUI/AppKit. A single actor-owned SQLite catalog (WAL,
-`synchronous=FULL`, FTS5) stores volumes (tiered identity: filesystem UUID,
-volume marker file, name), folders, assets (scan-in-place fingerprints),
-metadata cache, sidecars, adjustments, relink candidates and export
-presets. MetadataService performs DOM-level XMP surgery that preserves
-unknown namespaces/fields, plus byte-level JPEG APP1/EXIF handling.
-RelinkScorer combines identity/path/size/timestamp/fingerprint evidence
-(filename alone is never sufficient; SHA-256 is decisive). See `docs/`
-for the approved architecture package, risk register, schema and
-milestone criteria.
+Section screenshots in this README are refreshed automatically by
+`.github/workflows/screenshots.yml`. Contributions are welcome — see
+[`CONTRIBUTING.md`](CONTRIBUTING.md). Security reports:
+[`SECURITY.md`](SECURITY.md).
 
 ## Status
 
-v1.0.0 — see `docs/12-v1-status.md` for the milestone evidence table and
-honest limitations (LibRaw adapter gated/deferred behind the Apple RAW
-engine, EXIF carry-over for JPEG sources, extended-XMP refusal on
-rewrite).
+v1.1.0 — see `docs/17-v11-status.md` for per-milestone evidence and the honest
+limitations carried forward (LibRaw adapter gated/deferred behind the Apple RAW
+engine, EXIF carry-over for JPEG sources, extended-XMP refusal on rewrite,
+ad-hoc signing pending Developer ID enrolment).
 
 ## Licence
 
-MIT — see `LICENSE`. Third-party dependency licences were reviewed during
-design; see `docs/08-dependencies-and-licences.md`.
+MIT — see [`LICENSE`](LICENSE). Third-party dependency licences were reviewed
+during design; see [`docs/08-dependencies-and-licences.md`](docs/08-dependencies-and-licences.md).

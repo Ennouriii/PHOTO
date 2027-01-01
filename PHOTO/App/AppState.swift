@@ -86,7 +86,28 @@ final class AppState: ObservableObject {
             store: store
         )
         refreshCacheSize()
-        Task { await reload(); await refreshMountedVolumes() }
+        Task { await reload(); await refreshMountedVolumes(); await seedDemoCatalogIfRequested() }
+    }
+
+    /// Dev/CI only (screenshot tour): with PHOTO_DEMO_SEED=1 and
+    /// PHOTO_DEMO_PHOTOS=<folder>, scan that folder into an empty catalog
+    /// so captures show a populated library. Never active in normal use.
+    private func seedDemoCatalogIfRequested() async {
+        let env = ProcessInfo.processInfo.environment
+        guard env["PHOTO_DEMO_SEED"] == "1", assets.isEmpty,
+              let path = env["PHOTO_DEMO_PHOTOS"], !path.isEmpty else { return }
+        let folder = URL(fileURLWithPath: path, isDirectory: true)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return }
+        let store = self.store
+        _ = try? await Task.detached {
+            try IngestService.scan(
+                folderURL: folder,
+                volumeRootOverride: folder.deletingLastPathComponent(),
+                store: store
+            )
+        }.value
+        await reload()
+        if let first = assets.first { select(first) }
     }
 
     // MARK: - Derived
