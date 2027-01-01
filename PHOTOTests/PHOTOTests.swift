@@ -104,8 +104,10 @@ final class PHOTOTests: XCTestCase {
             probeProps = copiedProps as NSDictionary
         }
         let probeKeys = (probeProps?.allKeys as? [String])?.sorted() ?? []
+        let tiffDesc = String(describing: probeProps?["TIFF"])
+        let exifDesc = String(describing: probeProps?["Exif"])
         let direct = BrowsePipeline.readImageMetadata(url: probeURL)
-        XCTAssertEqual(direct.model, "X-H2S", "PROBE keys=\(probeKeys) tiff=\(String(describing: probeProps?[\"TIFF\"])) exif=\(String(describing: probeProps?[\"Exif\"])) make=\(String(describing: direct.make)) model=\(String(describing: direct.model)) capture=\(String(describing: direct.captureTime))")
+        XCTAssertEqual(direct.model, "X-H2S", "PROBE keys=\(probeKeys) tiff=\(tiffDesc) exif=\(exifDesc) direct=\(direct)")
 
         let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog.sqlite3"))
         try await store.addCameraBody(CameraBodyRecord(make: "FUJIFILM", model: "X-H2S", nickname: "Body 1"))
