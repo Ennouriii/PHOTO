@@ -919,6 +919,30 @@ public actor CatalogStore {
         return queued
     }
 
+    /// Sets or clears only the pick/reject flag for the given assets.
+    /// Unlike `PhotoMetadata` patches (where a nil flag means "leave
+    /// unchanged"), a nil flag here is an explicit clear — keyboard
+    /// toggling (P/R) needs that distinction.
+    @discardableResult
+    public func queueFlagUpdates(assetIDs: [String], flag: ImageFlag?) throws -> Int {
+        var queued = 0
+        for assetID in assetIDs {
+            guard let asset = try asset(id: assetID) else { continue }
+            var merged = (try metadata(assetID: assetID)) ?? PhotoMetadata()
+            if merged.rating == nil { merged.rating = asset.rating }
+            if merged.colourLabel == nil {
+                merged.colourLabel = asset.colourLabel
+                merged.externalLabelRaw = asset.externalLabelRaw
+            }
+            merged.flag = flag
+            try replaceMetadata(assetID: assetID, metadata: merged, sourceHash: nil)
+            try updateAssetUserFields(id: assetID, rating: merged.rating, flag: merged.flag, colourLabel: merged.colourLabel, externalLabelRaw: merged.externalLabelRaw)
+            try queueMetadata(assetID: assetID, metadata: merged)
+            queued += 1
+        }
+        return queued
+    }
+
     /// Writes queued metadata changes into original files where the
     /// volume is reachable (`resolveURL` returns nil for offline assets,
     /// which stay queued). Successful writes leave the queue; write

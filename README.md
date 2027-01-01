@@ -79,12 +79,21 @@ library behind a benchmark gate; the app falls back cleanly if it is absent.
 | Section | What it does |
 |---|---|
 | 01 Import | Lightroom-style import: pick the card itself as the source, choose a destination SSD folder (remembered), review/select photos in Browse, then copy the selected ones with SHA-256 verification. Add-in-Place mode indexes files where they are. |
-| 02 Browse | Contact sheet of embedded previews with search (filename, camera make/model). |
-| 03 Cull | Stars, pick/reject flags and colour labels. Picks live in the catalog (XMP has no pick flag — same as Lightroom); stars/reject/labels round-trip through XMP. |
+| 02 Browse | Keyboard-first contact sheet of embedded previews: arrows move, Space opens a 1600 px loupe, X batches, Shift+click ranges. Search by filename/make/model. |
+| 03 Cull | Instant keyboard rating (Shift+1–5, Shift+0 clears), P/R pick/reject, 2560 px loupe. Picks live in the catalog (XMP has no pick flag — same as Lightroom); stars/reject/labels round-trip through XMP. Full shortcut map under Help → Keyboard Shortcuts. |
 | 03.1 Refine | Full-decode adjustments: exposure, white balance, tone, sharpness and noise reduction, rendered by `CIRAWFilter`. Stored in the catalog per photo. |
 | 04 Metadata | Caption, headline, creator, copyright, keywords (flat + hierarchical), GPS. Unknown XMP fields and unknown colour labels from other tools are preserved verbatim. |
 | 05 Export & Delivery | Preset-driven verified JPEG export (size cap, quality floor, dimensions, filename templates), with progress and cancellation. |
 | Settings | Preview-cache controls, catalog backup/integrity check, camera-body registry, RAW resource packs (ICC/DCP/JSON/XMP/TXT ≤ 50 MB, licence + subject required, SHA-256 recorded), diagnostics. |
+
+## In development (next minor)
+
+- **Keyboard-first Browse/Cull.** Arrow navigation, Space loupe at
+  1600/2560 px from embedded previews, split focus/batch selection
+  (⌘-click, Shift-range, X), and immediate Shift+1–5 ratings / P/R
+  flags through the offline-safe queued-write path. See
+  [`docs/19-v13-keyboard-workflow.md`](docs/19-v13-keyboard-workflow.md)
+  for the audit, root causes and remaining Refine/IPTC phases.
 
 ## What's new in 1.2
 
@@ -148,7 +157,7 @@ xcodebuild test -project PHOTO.xcodeproj -scheme PHOTO \
 ```
 
 CI (GitHub Actions, `macos-15` arm64) runs the Rust tests, the full Swift suite
-(38 tests), a launch screenshot smoke test, section screenshots, and DMG
+(44 tests), a launch screenshot smoke test, section screenshots, and DMG
 packaging on every push. Pushing a `v*` tag builds again and publishes a GitHub
 Release with the DMG attached.
 

@@ -27,6 +27,19 @@ final class AppState: ObservableObject {
     @Published var cacheLimitMB: Double = 2048
     @Published private(set) var cacheSizeBytes: Int64 = 0
     @Published var selectionIDs: Set<String> = []
+    /// The section the user is actually looking at (mirrored from
+    /// ContentView) — the keyboard layer routes by it.
+    @Published private(set) var currentSection: WorkflowSection = .browse
+    /// IDs currently displayed (search-filtered), in display order.
+    @Published private(set) var visibleAssetIDs: [String] = []
+    /// Range-selection anchor photo. Focus (`selectedAssetID`) and the
+    /// batch (`selectionIDs`) are deliberately separate concepts.
+    @Published private(set) var selectionAnchorID: String?
+    @Published private(set) var isLoupePresented = false
+    @Published private(set) var loupeZoomScale: Double = 1
+    @Published private(set) var refineZoomScale: Double = 1
+    @Published var browseGridColumnCount: Int = 4
+    @Published var isKeyboardShortcutsPresented = false
     @Published private(set) var isExporting = false
     @Published private(set) var exportCompleted = 0
     @Published private(set) var exportTotal = 0
@@ -76,6 +89,8 @@ final class AppState: ObservableObject {
     let applicationSupport: URL
     private(set) var previewCache: PreviewCache
     private var thumbnailCache: [String: NSImage] = [:]
+    private var largePreviewCache: [String: NSImage] = [:]
+    private var keyboardMonitor: Any?
 
     init(catalogURL: URL? = nil) {
         let base = (try? FileManager.default.url(
@@ -125,6 +140,7 @@ final class AppState: ObservableObject {
             store: store
         )
         refreshCacheSize()
+        installKeyboardShortcutMonitor()
         Task { await reload(); await refreshMountedVolumes(); refreshImportSources(); await seedDemoCatalogIfRequested() }
     }
 
@@ -186,6 +202,76 @@ final class AppState: ObservableObject {
         return image
     }
 
+    /// High-resolution preview for the loupe/inspector. Goes through the
+    /// same PreviewCache, so RAW files contribute their embedded preview
+    /// (never a full decode) and everything is cached on disk.
+    func largePreview(for asset: AssetRecord, maxPixelSize: Int) -> NSImage? {
+        let key = "\(asset.id)|\(maxPixelSize)|\(asset.fileSize)|\(asset.mtimeNS)"
+        if let cached = largePreviewCache[key] { return cached }
+        guard let url = assetURL(asset),
+              let cgImage = previewCache.image(for: asset, sourceURL: url, maxPixelSize: maxPixelSize)
+        else { return nil }
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        largePreviewCache[key] = image
+        return image
+    }
+
+    func loupeImage(for asset: AssetRecord, cullMode: Bool) -> NSImage? {
+        largePreview(for: asset, maxPixelSize: cullMode ? 2560 : 1600)
+    }
+
+    // MARK: - Keyboard workflow state (mirrored from ContentView)
+
+    func setCurrentSection(_ section: WorkflowSection) {
+        if currentSection != section { currentSection = section }
+        if section != .browse && section != .cull { closeLoupe() }
+    }
+
+    func setVisibleAssets(_ visibleAssets: [AssetRecord]) {
+        let ids = visibleAssets.map(\.id)
+        if ids != visibleAssetIDs { visibleAssetIDs = ids }
+        if let selectedAssetID, ids.contains(selectedAssetID) {
+            if selectionAnchorID == nil || !ids.contains(selectionAnchorID ?? "") {
+                selectionAnchorID = selectedAssetID
+            }
+        } else {
+            selectionAnchorID = ids.first
+        }
+    }
+
+    func setBrowseGridColumnCount(_ count: Int) {
+        let clamped = max(1, count)
+        if browseGridColumnCount != clamped { browseGridColumnCount = clamped }
+    }
+
+    func toggleLoupe() {
+        guard currentSection == .browse || currentSection == .cull, selectedAsset != nil else { return }
+        isLoupePresented.toggle()
+        loupeZoomScale = 1
+        statusMessage = isLoupePresented
+            ? "Loupe: arrow keys move, Space returns to the contact sheet."
+            : "Contact sheet."
+    }
+
+    func closeLoupe() {
+        if isLoupePresented {
+            isLoupePresented = false
+            loupeZoomScale = 1
+        }
+    }
+
+    func zoomLoupe(by factor: Double) {
+        loupeZoomScale = min(8, max(0.25, loupeZoomScale * factor))
+    }
+
+    func resetLoupeZoom() { loupeZoomScale = 1 }
+
+    func zoomRefine(by factor: Double) {
+        refineZoomScale = min(8, max(0.25, refineZoomScale * factor))
+    }
+
+    func resetRefineZoom() { refineZoomScale = 1 }
+
     // MARK: - Loading
 
     func reload() async {
@@ -232,11 +318,8 @@ final class AppState: ObservableObject {
     var batchAssets: [AssetRecord] { assets.filter { selectionIDs.contains($0.id) } }
 
     func toggleBatchSelection(_ asset: AssetRecord) {
-        if selectionIDs.contains(asset.id) {
-            selectionIDs.remove(asset.id)
-        } else {
-            selectionIDs.insert(asset.id)
-        }
+        selectionIDs = PhotoSelectionNavigator.toggledSelection(selectionIDs, targetID: asset.id)
+        selectionAnchorID = asset.id
     }
 
     func clearBatchSelection() { selectionIDs.removeAll() }
@@ -245,9 +328,15 @@ final class AppState: ObservableObject {
     /// The catalog is updated immediately; writes to originals happen
     /// now for online volumes and stay queued for offline ones.
     func applyBatchMetadata(_ patch: PhotoMetadata) {
-        let targets = batchAssets
+        applyMetadataPatch(patch, to: batchAssets)
+    }
+
+    /// Applies a culling/metadata patch to explicit targets. The catalog
+    /// is updated immediately; writes to originals happen now for online
+    /// volumes and stay queued for offline ones.
+    func applyMetadataPatch(_ patch: PhotoMetadata, to targets: [AssetRecord]) {
         guard !targets.isEmpty else {
-            statusMessage = "Select photos into the batch first (right-click a thumbnail, Add to Batch)."
+            statusMessage = "Select at least one photo first (X or right-click → Add to Batch)."
             return
         }
         isBusy = true
@@ -258,7 +347,10 @@ final class AppState: ObservableObject {
                 let backups = applicationSupport.appendingPathComponent("backups", isDirectory: true)
                 let flush = try await store.flushPendingMetadataWrites(resolveURL: { urls[$0] }, backupDirectory: backups)
                 await reload()
-                var message = "Batch updated: \(queued) in catalog, \(flush.written) written to originals."
+                if let selectedID = selectedAssetID, targets.contains(where: { $0.id == selectedID }), let asset = selectedAsset {
+                    await refreshMetadataDraft(for: asset)
+                }
+                var message = "\(queued) photo(s) updated in catalog, \(flush.written) written to originals."
                 if flush.remaining > 0 {
                     message += " \(flush.remaining) queued for offline volumes; written on reconnect."
                 }
@@ -270,28 +362,270 @@ final class AppState: ObservableObject {
         }
     }
 
-    func select(_ asset: AssetRecord) {
-        selectedAssetID = asset.id
-        selectionIDs = [asset.id]
-        refineImageData = nil
+    /// Rating/flag shortcuts apply to the batch when the focused photo is
+    /// in it, otherwise to the focused photo alone (Lightroom convention).
+    private var cullTargets: [AssetRecord] {
+        guard let selectedAsset else { return [] }
+        return selectionIDs.contains(selectedAsset.id) ? batchAssets : [selectedAsset]
+    }
+
+    func setRatingImmediately(_ rating: Int?) {
+        guard selectedAsset != nil else {
+            statusMessage = "Select a photo first."
+            return
+        }
+        metadataDraft.rating = rating
+        applyMetadataPatch(PhotoMetadata(rating: rating ?? 0), to: cullTargets)
+    }
+
+    func setFlagImmediately(_ flag: ImageFlag?) {
+        let targets = cullTargets
+        guard !targets.isEmpty else {
+            statusMessage = "Select a photo first."
+            return
+        }
+        if let selectedID = selectedAssetID, targets.contains(where: { $0.id == selectedID }) {
+            metadataDraft.flag = flag
+        }
+        isBusy = true
         Task {
             do {
-                if let stored = try await store.metadata(assetID: asset.id) {
-                    metadataDraft = stored
-                } else if let url = assetURL(asset) {
-                    metadataDraft = MetadataService.loadMetadata(for: url)
-                } else {
-                    metadataDraft = PhotoMetadata()
+                let queued = try await store.queueFlagUpdates(assetIDs: targets.map(\.id), flag: flag)
+                let urls = Dictionary(uniqueKeysWithValues: targets.compactMap { asset in assetURL(asset).map { (asset.id, $0) } })
+                let backups = applicationSupport.appendingPathComponent("backups", isDirectory: true)
+                let flush = try await store.flushPendingMetadataWrites(resolveURL: { urls[$0] }, backupDirectory: backups)
+                await reload()
+                if let selectedID = selectedAssetID, targets.contains(where: { $0.id == selectedID }), let asset = selectedAsset {
+                    await refreshMetadataDraft(for: asset)
                 }
+                statusMessage = flag == nil
+                    ? "Flag cleared on \(queued) photo(s); \(flush.written) written to originals."
+                    : "\(flag == .pick ? "Pick" : "Reject") set on \(queued) photo(s); \(flush.written) written to originals."
             } catch {
-                metadataDraft = PhotoMetadata()
+                statusMessage = "Flag update failed: \(error.localizedDescription)"
             }
+            isBusy = false
+        }
+    }
+
+    func toggleFocusedFlag(_ flag: ImageFlag) {
+        guard let selectedAsset else {
+            statusMessage = "Select a photo first."
+            return
+        }
+        setFlagImmediately(selectedAsset.flag == flag ? nil : flag)
+    }
+
+    func toggleFocusedBatchSelection() {
+        guard let asset = selectedAsset else {
+            statusMessage = "Select a photo first (arrow keys move between photos)."
+            return
+        }
+        selectionIDs = PhotoSelectionNavigator.toggledSelection(selectionIDs, targetID: asset.id)
+        selectionAnchorID = asset.id
+        statusMessage = selectionIDs.contains(asset.id)
+            ? "\(asset.filename) added to batch (\(selectionIDs.count))."
+            : "\(asset.filename) removed from batch (\(selectionIDs.count))."
+    }
+
+    // MARK: - Focus, navigation and drafts
+
+    private func refreshMetadataDraft(for asset: AssetRecord) async {
+        var draft: PhotoMetadata?
+        do {
+            draft = try await store.metadata(assetID: asset.id)
+        } catch {
+            draft = nil
+        }
+        if draft == nil, let url = assetURL(asset) {
+            draft = MetadataService.loadMetadata(for: url)
+        }
+        var resolved = draft ?? PhotoMetadata()
+        // The asset row is the source of truth for user fields that the
+        // metadata_cache table does not carry.
+        resolved.rating = asset.rating
+        resolved.flag = asset.flag
+        resolved.colourLabel = asset.colourLabel
+        resolved.externalLabelRaw = asset.externalLabelRaw
+        metadataDraft = resolved
+    }
+
+    private func showAsset(_ asset: AssetRecord) {
+        selectedAssetID = asset.id
+        refineImageData = nil
+        loupeZoomScale = 1
+        refineZoomScale = 1
+        Task {
+            await refreshMetadataDraft(for: asset)
             do {
                 adjustmentsDraft = try await store.adjustments(assetID: asset.id) ?? Adjustments()
             } catch {
                 adjustmentsDraft = Adjustments()
             }
         }
+    }
+
+    func select(_ asset: AssetRecord) {
+        selectionIDs = [asset.id]
+        selectionAnchorID = asset.id
+        showAsset(asset)
+    }
+
+    /// Mouse selection with standard macOS modifiers: ⌘ toggles the
+    /// clicked photo in the batch, ⇧ selects the range from the anchor.
+    func selectAsset(_ asset: AssetRecord, toggle: Bool = false, extend: Bool = false) {
+        if toggle {
+            selectedAssetID = asset.id
+            selectionIDs = PhotoSelectionNavigator.toggledSelection(selectionIDs, targetID: asset.id)
+            selectionAnchorID = asset.id
+            showAsset(asset)
+            return
+        }
+        if extend {
+            let ids = visibleAssetIDs.isEmpty ? assets.map(\.id) : visibleAssetIDs
+            let nav = PhotoSelectionNavigator.navigationSelection(
+                visibleIDs: ids,
+                currentID: selectedAssetID,
+                targetID: asset.id,
+                extendSelection: true,
+                existingSelection: selectionIDs,
+                anchorID: selectionAnchorID
+            )
+            selectionIDs = nav.selection
+            selectionAnchorID = nav.anchorID
+            showAsset(asset)
+            return
+        }
+        select(asset)
+    }
+
+    func movePhotoSelection(by offset: Int, extendSelection: Bool) {
+        navigatePhoto(by: offset, extendSelection: extendSelection)
+    }
+
+    func movePhotoSelectionByRows(_ rows: Int, extendSelection: Bool) {
+        navigatePhoto(by: rows * max(1, browseGridColumnCount), extendSelection: extendSelection)
+    }
+
+    private func navigatePhoto(by offset: Int, extendSelection: Bool) {
+        let byID = Dictionary(uniqueKeysWithValues: assets.map { ($0.id, $0) })
+        var ids = visibleAssetIDs.filter { byID[$0] != nil }
+        if ids.isEmpty { ids = assets.map(\.id) }
+        guard !ids.isEmpty else { return }
+        let currentIndex = selectedAssetID.flatMap { ids.firstIndex(of: $0) }
+        guard let targetIndex = PhotoSelectionNavigator.targetIndex(currentIndex: currentIndex, offset: offset, count: ids.count),
+              let target = byID[ids[targetIndex]] else { return }
+        let nav = PhotoSelectionNavigator.navigationSelection(
+            visibleIDs: ids,
+            currentID: selectedAssetID,
+            targetID: target.id,
+            extendSelection: extendSelection,
+            existingSelection: selectionIDs,
+            anchorID: selectionAnchorID
+        )
+        selectionIDs = nav.selection
+        selectionAnchorID = nav.anchorID
+        showAsset(target)
+    }
+
+    // MARK: - Keyboard shortcuts (central monitor)
+
+    private func installKeyboardShortcutMonitor() {
+        guard keyboardMonitor == nil else { return }
+        keyboardMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self else { return event }
+                return self.handleKeyDown(event) ? nil : event
+            }
+        }
+    }
+
+    private func keyboardResponderFlags() -> (isTextEditing: Bool, preservesControlArrows: Bool) {
+        guard let responder = NSApp.keyWindow?.firstResponder else { return (false, false) }
+        let isTextEditing = responder is NSTextView || (responder as? NSTextField)?.isEditable == true
+        let preservesControlArrows = responder is NSSlider || responder is NSStepper
+        return (isTextEditing, preservesControlArrows)
+    }
+
+    private func handleKeyDown(_ event: NSEvent) -> Bool {
+        let flags = keyboardResponderFlags()
+        let context = ShortcutContext(
+            section: currentSection,
+            isTextEditing: flags.isTextEditing,
+            hasSelectedAsset: selectedAsset != nil,
+            isLoupePresented: isLoupePresented,
+            isImportReview: isImportReview,
+            preservesControlArrows: flags.preservesControlArrows
+        )
+        let input = ShortcutKeyEvent(
+            keyCode: event.keyCode,
+            characters: event.charactersIgnoringModifiers ?? "",
+            modifiers: ShortcutModifiers(
+                shift: event.modifierFlags.contains(.shift),
+                command: event.modifierFlags.contains(.command),
+                control: event.modifierFlags.contains(.control),
+                option: event.modifierFlags.contains(.option)
+            )
+        )
+        let action = KeyboardShortcutTranslator.action(for: input, context: context)
+        guard action != .none else { return false }
+
+        if event.isARepeat {
+            switch action {
+            case .toggleLoupe, .toggleBatchSelection, .openRefine, .togglePick, .toggleReject, .escape,
+                 .saveRefineAdjustments, .resetRefineAdjustments, .toggleZoom:
+                return true // consume auto-repeat for discrete toggles
+            default:
+                break // arrows/ratings may repeat
+            }
+        }
+
+        switch action {
+        case .none:
+            return false
+        case .previousPhoto(let extend):
+            movePhotoSelection(by: -1, extendSelection: extend)
+        case .nextPhoto(let extend):
+            movePhotoSelection(by: 1, extendSelection: extend)
+        case .previousRow(let extend):
+            movePhotoSelectionByRows(-1, extendSelection: extend)
+        case .nextRow(let extend):
+            movePhotoSelectionByRows(1, extendSelection: extend)
+        case .toggleLoupe:
+            toggleLoupe()
+        case .toggleZoom:
+            refineZoomScale = refineZoomScale > 1 ? 1 : 2
+        case .toggleBatchSelection:
+            toggleFocusedBatchSelection()
+        case .setRating(let rating):
+            setRatingImmediately(rating)
+        case .togglePick:
+            toggleFocusedFlag(.pick)
+        case .toggleReject:
+            toggleFocusedFlag(.reject)
+        case .openRefine:
+            guard selectedAsset != nil else { return false }
+            closeLoupe()
+            pendingSection = .refine
+        case .escape:
+            if isLoupePresented {
+                closeLoupe()
+            } else {
+                pendingSection = .browse
+            }
+        case .saveRefineAdjustments:
+            saveAdjustments()
+        case .resetRefineAdjustments:
+            adjustmentsDraft = Adjustments()
+            statusMessage = "Refine draft reset. Save (⌘S) to persist; the original is never modified."
+        case .zoomIn:
+            if isLoupePresented { zoomLoupe(by: 1.25) } else { zoomRefine(by: 1.25) }
+        case .zoomOut:
+            if isLoupePresented { zoomLoupe(by: 0.8) } else { zoomRefine(by: 0.8) }
+        case .resetZoom:
+            if isLoupePresented { resetLoupeZoom() } else { resetRefineZoom() }
+        }
+        return true
     }
 
     // MARK: - Import (card -> review in Browse -> verified copy)
@@ -601,6 +935,7 @@ final class AppState: ObservableObject {
             selectedAssetID = nil
             selectionIDs = []
             thumbnailCache.removeAll()
+            largePreviewCache.removeAll()
             importThumbnailCache.removeAll()
             metadataDraft = PhotoMetadata()
             adjustmentsDraft = Adjustments()
@@ -984,6 +1319,7 @@ final class AppState: ObservableObject {
         UserDefaults.standard.set(url.path, forKey: "previewCacheDirectory")
         previewCache = Self.makePreviewCache(directory: url, limitMB: cacheLimitMB, store: store)
         thumbnailCache.removeAll()
+        largePreviewCache.removeAll()
         refreshCacheSize()
         statusMessage = "Preview cache directory changed. Files in the previous location were left untouched."
     }
@@ -1003,6 +1339,7 @@ final class AppState: ObservableObject {
         previewCache.clearAll()
         Task { try? await store.clearCacheFiles() }
         thumbnailCache.removeAll()
+        largePreviewCache.removeAll()
         refreshCacheSize()
         statusMessage = "Preview cache cleared."
     }

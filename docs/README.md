@@ -33,6 +33,7 @@ to approve.
 | [16-distribution.md](16-distribution.md) | Hardened runtime, Developer ID + notarization runbook | Record plan |
 | [17-v11-status.md](17-v11-status.md) | v1.1 evidence mapped to the original directive (§§1–10) | Record completion |
 | [18-v12-import.md](18-v12-import.md) | v1.2 import redesign: catalog packages, card-source review in Browse, remembered destinations | Record completion |
+| [19-v13-keyboard-workflow.md](19-v13-keyboard-workflow.md) | Keyboard-first Browse/Cull audit and phased correction plan (Refine live render, IPTC model pending) | Record completion |
 | [index.html](index.html) | GitHub Pages landing page (this folder is the Pages source) | — |
 
 ## Non-negotiable principles (in priority order)

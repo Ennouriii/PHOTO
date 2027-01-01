@@ -1162,4 +1162,104 @@ final class PHOTOTests: XCTestCase {
         let file = tempRoot.appendingPathComponent("catalog.sqlite3")
         XCTAssertEqual(CatalogStore.databaseURL(forCatalogLocation: file).path, file.path)
     }
+
+    // MARK: - Keyboard workflow (P0)
+
+    func testKeyboardTranslatorBrowseNavigationAndLoupe() {
+        var ctx = ShortcutContext(section: .browse, hasSelectedAsset: true)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 123), context: ctx), ShortcutAction.previousPhoto(extendSelection: false))
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 124, modifiers: ShortcutModifiers(shift: true)), context: ctx), ShortcutAction.nextPhoto(extendSelection: true))
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 126), context: ctx), ShortcutAction.previousRow(extendSelection: false))
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 125), context: ctx), ShortcutAction.nextRow(extendSelection: false))
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 49), context: ctx), ShortcutAction.toggleLoupe)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 36), context: ctx), ShortcutAction.openRefine)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 14, characters: "e", modifiers: ShortcutModifiers(command: true)), context: ctx), ShortcutAction.openRefine)
+        ctx.isLoupePresented = true
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 53), context: ctx), ShortcutAction.escape)
+    }
+
+    func testKeyboardTranslatorRatingsAndToggles() {
+        let ctx = ShortcutContext(section: .cull, hasSelectedAsset: true)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 18, characters: "!", modifiers: ShortcutModifiers(shift: true)), context: ctx), ShortcutAction.setRating(1))
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 21, characters: "$", modifiers: ShortcutModifiers(shift: true)), context: ctx), ShortcutAction.setRating(4))
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 23, characters: "%", modifiers: ShortcutModifiers(shift: true)), context: ctx), ShortcutAction.setRating(5))
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 29, characters: ")", modifiers: ShortcutModifiers(shift: true)), context: ctx), ShortcutAction.setRating(nil))
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 7, characters: "x"), context: ctx), ShortcutAction.toggleBatchSelection)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 35, characters: "p"), context: ctx), ShortcutAction.togglePick)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 15, characters: "r"), context: ctx), ShortcutAction.toggleReject)
+        // Plain digits without Shift are not ratings.
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 18, characters: "1"), context: ctx), ShortcutAction.none)
+    }
+
+    func testKeyboardTranslatorSuppressesTextEditingAndControls() {
+        var ctx = ShortcutContext(section: .browse, isTextEditing: true, hasSelectedAsset: true)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 124), context: ctx), ShortcutAction.none)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 49, characters: " "), context: ctx), ShortcutAction.none)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 18, characters: "!", modifiers: ShortcutModifiers(shift: true)), context: ctx), ShortcutAction.none)
+        ctx = ShortcutContext(section: .refine, isTextEditing: true, hasSelectedAsset: true, preservesControlArrows: true)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 124), context: ctx), ShortcutAction.none)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 1, characters: "s", modifiers: ShortcutModifiers(command: true)), context: ctx), ShortcutAction.saveRefineAdjustments)
+        ctx = ShortcutContext(section: .refine, hasSelectedAsset: true, preservesControlArrows: true)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 124), context: ctx), ShortcutAction.none)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 24, characters: "=", modifiers: ShortcutModifiers(command: true)), context: ctx), ShortcutAction.zoomIn)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 15, characters: "R", modifiers: ShortcutModifiers(shift: true, command: true)), context: ctx), ShortcutAction.resetRefineAdjustments)
+        let review = ShortcutContext(section: .browse, hasSelectedAsset: true, isImportReview: true)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 124), context: review), ShortcutAction.none)
+        let exporter = ShortcutContext(section: .export, hasSelectedAsset: true)
+        XCTAssertEqual(KeyboardShortcutTranslator.action(for: ShortcutKeyEvent(keyCode: 124), context: exporter), ShortcutAction.none)
+    }
+
+    func testPhotoSelectionNavigatorRules() {
+        XCTAssertEqual(PhotoSelectionNavigator.targetIndex(currentIndex: nil, offset: 1, count: 9), 0)
+        XCTAssertEqual(PhotoSelectionNavigator.targetIndex(currentIndex: nil, offset: -1, count: 9), 8)
+        XCTAssertEqual(PhotoSelectionNavigator.targetIndex(currentIndex: 0, offset: -3, count: 9), 0)
+        XCTAssertEqual(PhotoSelectionNavigator.targetIndex(currentIndex: 8, offset: 5, count: 9), 8)
+        XCTAssertNil(PhotoSelectionNavigator.targetIndex(currentIndex: 0, offset: 1, count: 0))
+        XCTAssertEqual(PhotoSelectionNavigator.columnCount(containerWidth: 800, minimumItemWidth: 150, spacing: 12, horizontalPadding: 24), 4)
+        XCTAssertEqual(PhotoSelectionNavigator.columnCount(containerWidth: 380, minimumItemWidth: 190, spacing: 12, horizontalPadding: 24), 1)
+        let ids = ["a", "b", "c", "d", "e"]
+        let collapsed = PhotoSelectionNavigator.navigationSelection(visibleIDs: ids, currentID: "b", targetID: "d", extendSelection: false, existingSelection: ["a", "b"], anchorID: "b")
+        XCTAssertEqual(collapsed.selection, ["d"])
+        XCTAssertEqual(collapsed.anchorID, "d")
+        let extended = PhotoSelectionNavigator.navigationSelection(visibleIDs: ids, currentID: "b", targetID: "d", extendSelection: true, existingSelection: ["b"], anchorID: "b")
+        XCTAssertEqual(extended.selection, ["b", "c", "d"])
+        XCTAssertEqual(extended.anchorID, "b")
+        let backwards = PhotoSelectionNavigator.navigationSelection(visibleIDs: ids, currentID: "d", targetID: "b", extendSelection: true, existingSelection: ["d"], anchorID: "d")
+        XCTAssertEqual(backwards.selection, ["b", "c", "d"])
+        XCTAssertEqual(PhotoSelectionNavigator.toggledSelection(["a"], targetID: "b"), ["a", "b"])
+        XCTAssertEqual(PhotoSelectionNavigator.toggledSelection(["a"], targetID: "a"), Set<String>())
+    }
+
+    func testKeyboardShortcutDocumentationCoversRequiredActions() {
+        let keys = KeyboardShortcutDocumentation.rows.map(\.keys)
+        let joined = keys.joined(separator: " | ")
+        for expected in ["Space", "Shift+1", "Shift+0", "⌘S", "⌘⇧R", "Return"] {
+            XCTAssertTrue(joined.contains(expected), "missing documented shortcut: \(expected)")
+        }
+        XCTAssertEqual(Set(keys).count, keys.count, "documented shortcut keys must be unique")
+    }
+
+    func testQueueFlagUpdatesSetAndClearExplictly() async throws {
+        let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog-flag.sqlite3"))
+        let volumeID = try await store.registerVolume(VolumeCandidate(volumeUUID: "flag-vol", name: "FlagVol", rootPath: tempRoot.path))
+        let folderID = try await store.folderID(volumeID: volumeID, relativePath: "flags")
+        let assetID = "flag-asset"
+        _ = try await store.upsertAsset(AssetRecord(
+            id: assetID, volumeID: volumeID, folderID: folderID,
+            relativePath: "flags/FLAG.jpg", filename: "FLAG.jpg", fileExtension: "jpg",
+            kind: .jpeg, fileSize: 100, mtimeNS: 1, fingerprintSHA256: "h-flag"
+        ))
+        let setCount = try await store.queueFlagUpdates(assetIDs: [assetID], flag: .reject)
+        XCTAssertEqual(setCount, 1)
+        let rejected = try await store.asset(id: assetID)
+        XCTAssertEqual(rejected?.flag, ImageFlag.reject)
+        let clearCount = try await store.queueFlagUpdates(assetIDs: [assetID], flag: nil)
+        XCTAssertEqual(clearCount, 1)
+        let cleared = try await store.asset(id: assetID)
+        XCTAssertNil(cleared?.flag)
+        let pending = try await store.pendingMetadataWrites()
+        XCTAssertEqual(pending.count, 1)
+        XCTAssertEqual(pending.first?.assetID, assetID)
+        XCTAssertNil(pending.first?.metadata.flag)
+    }
 }

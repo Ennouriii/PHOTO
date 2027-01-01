@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct ContentView: View {
@@ -32,6 +33,19 @@ struct ContentView: View {
                 statusBar
             }
             .searchable(text: $searchText, prompt: "Filename, make or model")
+            .onAppear {
+                state.setCurrentSection(section ?? .browse)
+                state.setVisibleAssets(filteredAssets)
+            }
+            .onChange(of: section) { _, newValue in
+                state.setCurrentSection(newValue ?? .browse)
+            }
+            .onChange(of: filteredAssets.map(\.id)) { _, _ in
+                state.setVisibleAssets(filteredAssets)
+            }
+            .sheet(isPresented: $state.isKeyboardShortcutsPresented) {
+                KeyboardShortcutsView()
+            }
             .onChange(of: state.pendingSection) { _, newValue in
                 if let newValue {
                     section = newValue
@@ -122,7 +136,9 @@ private struct BrowseSectionView: View {
         if state.isImportReview {
             ImportReviewView(state: state)
         } else {
+        ZStack {
         HSplitView {
+          ScrollViewReader { scrollProxy in
             ScrollView {
                 if assets.isEmpty {
                     VStack(spacing: 10) {
@@ -159,7 +175,15 @@ private struct BrowseSectionView: View {
                                 image: state.thumbnail(for: asset),
                                 available: state.isAvailable(asset)
                             )
-                            .onTapGesture { state.select(asset) }
+                            .id(asset.id)
+                            .onTapGesture {
+                                let flags = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+                                state.selectAsset(
+                                    asset,
+                                    toggle: flags.contains(.command),
+                                    extend: flags.contains(.shift)
+                                )
+                            }
                             .contextMenu {
                                 Button(state.selectionIDs.contains(asset.id) ? "Remove from Batch" : "Add to Batch") {
                                     state.toggleBatchSelection(asset)
@@ -171,11 +195,151 @@ private struct BrowseSectionView: View {
                 }
             }
             .frame(minWidth: 380)
+            .onChange(of: state.selectedAssetID) { _, newID in
+                if let newID {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        scrollProxy.scrollTo(newID, anchor: .center)
+                    }
+                }
+            }
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { updateGridColumns(containerWidth: proxy.size.width) }
+                        .onChange(of: proxy.size.width) { _, width in
+                            updateGridColumns(containerWidth: width)
+                        }
+                }
+            )
+          }
 
             InspectorView(state: state, cullMode: cullMode)
                 .frame(minWidth: 270, idealWidth: 300, maxWidth: 360)
         }
+        if state.isLoupePresented, let asset = state.selectedAsset {
+            LoupeView(state: state, asset: asset, cullMode: cullMode)
         }
+        }
+    }
+    }
+
+    private func updateGridColumns(containerWidth: CGFloat) {
+        state.setBrowseGridColumnCount(
+            PhotoSelectionNavigator.columnCount(
+                containerWidth: Double(containerWidth),
+                minimumItemWidth: cullMode ? 190 : 150,
+                spacing: 12,
+                horizontalPadding: 24
+            )
+        )
+    }
+}
+
+private struct LoupeView: View {
+    @ObservedObject var state: AppState
+    let asset: AssetRecord
+    let cullMode: Bool
+    @State private var image: NSImage?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Text(asset.filename).font(.headline)
+                Text(starString(asset.rating)).foregroundStyle(.secondary)
+                if asset.flag == .reject {
+                    Text("Rejected").font(.caption.bold()).foregroundStyle(.red)
+                } else if asset.flag == .pick {
+                    Text("Pick").font(.caption.bold()).foregroundStyle(.green)
+                }
+                Spacer()
+                Text(cullMode ? "2560 px embedded preview" : "1600 px embedded preview")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button("−") { state.zoomLoupe(by: 0.8) }
+                Text("\(Int(state.loupeZoomScale * 100))%").font(.caption.monospaced()).frame(width: 44)
+                Button("+") { state.zoomLoupe(by: 1.25) }
+                Button("Fit (⌘0)") { state.resetLoupeZoom() }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            Divider()
+            GeometryReader { proxy in
+                ScrollView([.horizontal, .vertical]) {
+                    if let image {
+                        let size = fittedSize(for: image, in: proxy.size, zoom: state.loupeZoomScale)
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: size.width, height: size.height)
+                            .clipped()
+                            .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                    } else {
+                        VStack(spacing: 10) {
+                            ProgressView()
+                            Text(state.isAvailable(asset) ? "Loading large preview…" : "Original offline — no cached large preview.")
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+                    }
+                }
+            }
+            Divider()
+            HStack(spacing: 12) {
+                Text("←/→ move · Shift+1–5 rate · X batch · P pick · R reject · Space contact sheet")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Done (Space)") { state.closeLoupe() }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .task(id: asset.id) {
+            image = nil
+            image = state.loupeImage(for: asset, cullMode: cullMode)
+        }
+    }
+
+    private func fittedSize(for image: NSImage, in container: CGSize, zoom: Double) -> CGSize {
+        let aspect = image.size.height > 0 ? image.size.width / image.size.height : 1.5
+        let safeAspect = aspect > 0 ? aspect : 1.5
+        let fitWidth = min(container.width, container.height * safeAspect)
+        let fitHeight = fitWidth / safeAspect
+        return CGSize(width: fitWidth * zoom, height: fitHeight * zoom)
+    }
+}
+
+private struct KeyboardShortcutsView: View {
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Keyboard Shortcuts").font(.title3.bold())
+                Spacer()
+                Button("Done") { dismiss() }
+            }
+            Text("Shortcuts are inactive while typing in a text field. Ratings and flags apply immediately — to the batch when the focused photo is in it.")
+                .font(.caption).foregroundStyle(.secondary)
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(KeyboardShortcutDocumentation.rows) { row in
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(row.action)
+                                .frame(width: 210, alignment: .leading)
+                            Text(row.keys)
+                                .font(.callout.monospaced())
+                                .frame(width: 190, alignment: .leading)
+                            Text(row.notes)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 680, height: 540)
     }
 }
 
@@ -256,12 +420,17 @@ private struct InspectorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 if let asset = state.selectedAsset {
-                    if let image = state.thumbnail(for: asset) {
+                    if let image = state.largePreview(for: asset, maxPixelSize: cullMode ? 2560 : 1600) {
                         Image(nsImage: image)
                             .resizable()
                             .scaledToFit()
-                            .frame(maxHeight: 220)
+                            .frame(maxHeight: 320)
                             .cornerRadius(6)
+                    }
+                    HStack(spacing: 8) {
+                        Button("Enlarge (Space)") { state.toggleLoupe() }
+                        Button("Refine (Return)") { state.pendingSection = .refine }
+                        Spacer()
                     }
                     Group {
                         Text(asset.filename).font(.headline)
@@ -588,15 +757,24 @@ private struct RefineSectionView: View {
     var body: some View {
         HSplitView {
             VStack(spacing: 10) {
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("−") { state.zoomRefine(by: 0.8) }
+                    Text("\(Int(state.refineZoomScale * 100))%").font(.caption.monospaced())
+                    Button("+") { state.zoomRefine(by: 1.25) }
+                    Button("Fit") { state.resetRefineZoom() }
+                }
                 if let data = state.refineImageData, let image = NSImage(data: data) {
                     Image(nsImage: image)
                         .resizable()
                         .scaledToFit()
+                        .scaleEffect(state.refineZoomScale)
                         .cornerRadius(8)
-                } else if let asset = state.selectedAsset, let thumb = state.thumbnail(for: asset) {
+                } else if let asset = state.selectedAsset, let thumb = state.largePreview(for: asset, maxPixelSize: 1600) {
                     Image(nsImage: thumb)
                         .resizable()
                         .scaledToFit()
+                        .scaleEffect(state.refineZoomScale)
                         .cornerRadius(8)
                     Text("Embedded preview shown. Rendering uses the full RAW decode (Apple CIRAWFilter) — that decode happens only here, never while browsing.")
                         .font(.caption)
@@ -974,6 +1152,12 @@ private struct SettingsSectionView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                HStack(spacing: 10) {
+                    Button("Keyboard Shortcuts…") { state.isKeyboardShortcutsPresented = true }
+                    Text("Browse/Cull are keyboard-first: arrows move, Space enlarges, Shift+1–5 rates.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
 
                 Divider()
