@@ -110,7 +110,7 @@ public enum IngestService {
                     folderID: folderID,
                     relativePath: relativePath,
                     filename: indexURL.lastPathComponent,
-                    extension: indexURL.pathExtension.lowercased(),
+                    fileExtension: indexURL.pathExtension.lowercased(),
                     kind: AssetKind.fromExtension(indexURL.pathExtension),
                     fileSize: stat.size,
                     mtimeNS: stat.mtimeNS,

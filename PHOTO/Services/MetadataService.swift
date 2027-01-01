@@ -489,7 +489,7 @@ public enum MetadataService {
         data: Data,
         to destination: URL,
         backupDirectory: URL,
-        verify candidateURL: URL throws -> Void
+        verifycandidate: (URL) throws -> Void
     ) throws {
         let fileManager = FileManager.default
         let directory = destination.deletingLastPathComponent()
@@ -515,7 +515,7 @@ public enum MetadataService {
         try handle.close()
 
         do {
-            try verify(temporaryURL)
+            try verifycandidate(temporaryURL)
         } catch {
             try? fileManager.removeItem(at: temporaryURL)
             throw error
@@ -526,11 +526,6 @@ public enum MetadataService {
         } else {
             try fileManager.moveItem(at: temporaryURL, to: destination)
         }
-        try verify(destination)
-    }
-}
-raryURL, to: destination)
-        }
-        try verify(destination)
+        try verifycandidate(destination)
     }
 }

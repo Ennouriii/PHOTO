@@ -1,15 +1,11 @@
 import Foundation
 
 public enum ISO8601Clock {
-    private static let formatter: ISO8601DateFormatter = {
+    public static func nowString() -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        return formatter
-    }()
-
-    public static func nowString() -> String {
-        formatter.string(from: Date())
+        return formatter.string(from: Date())
     }
 }
 
@@ -216,7 +212,7 @@ public struct AssetRecord: Identifiable, Codable, Equatable, Sendable {
     public var folderID: String
     public var relativePath: String
     public var filename: String
-    public var extension: String
+    public var fileExtension: String
     public var kind: AssetKind
     public var fileSize: Int64
     public var mtimeNS: Int64
@@ -240,7 +236,7 @@ public struct AssetRecord: Identifiable, Codable, Equatable, Sendable {
         folderID: String,
         relativePath: String,
         filename: String,
-        extension: String,
+        fileExtension: String,
         kind: AssetKind,
         fileSize: Int64,
         mtimeNS: Int64,
@@ -263,7 +259,7 @@ public struct AssetRecord: Identifiable, Codable, Equatable, Sendable {
         self.folderID = folderID
         self.relativePath = relativePath
         self.filename = filename
-        self.extension = extension
+        self.fileExtension = fileExtension
         self.kind = kind
         self.fileSize = fileSize
         self.mtimeNS = mtimeNS

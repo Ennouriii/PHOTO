@@ -69,7 +69,7 @@ final class PHOTOTests: XCTestCase {
             folderID: folderID,
             relativePath: "2026/IMG_0001.jpg",
             filename: "IMG_0001.jpg",
-            extension: "jpg",
+            fileExtension: "jpg",
             kind: .jpeg,
             fileSize: 123,
             mtimeNS: 456
@@ -317,7 +317,7 @@ final class PHOTOTests: XCTestCase {
             folderID: "folder",
             relativePath: "source.jpg",
             filename: "source.jpg",
-            extension: "jpg",
+            fileExtension: "jpg",
             kind: .jpeg,
             fileSize: 1000,
             mtimeNS: 1
@@ -350,7 +350,7 @@ final class PHOTOTests: XCTestCase {
             folderID: "folder",
             relativePath: "source2.jpg",
             filename: "source2.jpg",
-            extension: "jpg",
+            fileExtension: "jpg",
             kind: .jpeg,
             fileSize: 1000,
             mtimeNS: 1

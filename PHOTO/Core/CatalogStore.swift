@@ -12,12 +12,16 @@ public enum CatalogError: Error, CustomStringConvertible {
     }
 }
 
+private final class CatalogDatabaseHandle: @unchecked Sendable {
+    var pointer: OpaquePointer?
+}
+
 /// Actor-isolated SQLite catalog. The catalog file is an index only: originals
 /// and sidecars on external volumes remain authoritative and are never moved
 /// or rewritten by ordinary catalog operations.
 public actor CatalogStore {
     public let url: URL
-    private var db: OpaquePointer?
+    private let dbHandle = CatalogDatabaseHandle()
 
     private static let schemaSQL = """
     PRAGMA journal_mode=WAL;
@@ -209,7 +213,7 @@ public actor CatalogStore {
             if let handle { sqlite3_close(handle) }
             throw CatalogError.message("Could not open catalog at \(url.path): \(message)")
         }
-        db = handle
+        dbHandle.pointer = handle
         sqlite3_busy_timeout(db, 5000)
         try exec("PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
         let version = try queryInt("PRAGMA user_version")
@@ -222,21 +226,21 @@ public actor CatalogStore {
     }
 
     public func close() {
-        if let db {
+        if let db = dbHandle.pointer {
             sqlite3_close(db)
-            self.db = nil
+            dbHandle.pointer = nil
         }
     }
 
     // MARK: - Low-level SQLite helpers
 
-    private func lastError() -> String {
-        guard let db else { return "catalog is closed" }
+    private nonisolated func lastError() -> String {
+        guard let db = dbHandle.pointer else { return "catalog is closed" }
         return String(cString: sqlite3_errmsg(db))
     }
 
-    private func exec(_ sql: String) throws {
-        guard let db else { throw CatalogError.message("catalog is closed") }
+    private nonisolated func exec(_ sql: String) throws {
+        guard let db = dbHandle.pointer else { throw CatalogError.message("catalog is closed") }
         var error: UnsafeMutablePointer<CChar>?
         let code = sqlite3_exec(db, sql, nil, nil, &error)
         if code != SQLITE_OK {
@@ -246,8 +250,8 @@ public actor CatalogStore {
         }
     }
 
-    private func prepare(_ sql: String) throws -> OpaquePointer {
-        guard let db else { throw CatalogError.message("catalog is closed") }
+    private nonisolated func prepare(_ sql: String) throws -> OpaquePointer {
+        guard let db = dbHandle.pointer else { throw CatalogError.message("catalog is closed") }
         var stmt: OpaquePointer?
         let code = sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
         guard code == SQLITE_OK, let stmt else {
@@ -256,7 +260,7 @@ public actor CatalogStore {
         return stmt
     }
 
-    private func bindText(_ stmt: OpaquePointer, _ index: Int32, _ value: String?) {
+    private nonisolated func bindText(_ stmt: OpaquePointer, _ index: Int32, _ value: String?) {
         if let value {
             sqlite3_bind_text(stmt, index, value, -1, sqliteTransient)
         } else {
@@ -264,7 +268,7 @@ public actor CatalogStore {
         }
     }
 
-    private func bindInt(_ stmt: OpaquePointer, _ index: Int32, _ value: Int64?) {
+    private nonisolated func bindInt(_ stmt: OpaquePointer, _ index: Int32, _ value: Int64?) {
         if let value {
             sqlite3_bind_int64(stmt, index, value)
         } else {
@@ -272,7 +276,7 @@ public actor CatalogStore {
         }
     }
 
-    private func bindDouble(_ stmt: OpaquePointer, _ index: Int32, _ value: Double?) {
+    private nonisolated func bindDouble(_ stmt: OpaquePointer, _ index: Int32, _ value: Double?) {
         if let value {
             sqlite3_bind_double(stmt, index, value)
         } else {
@@ -280,29 +284,29 @@ public actor CatalogStore {
         }
     }
 
-    private func columnText(_ stmt: OpaquePointer, _ index: Int32) -> String? {
+    private nonisolated func columnText(_ stmt: OpaquePointer, _ index: Int32) -> String? {
         guard let pointer = sqlite3_column_text(stmt, index) else { return nil }
         return String(cString: pointer)
     }
 
-    private func columnInt(_ stmt: OpaquePointer, _ index: Int32) -> Int64? {
+    private nonisolated func columnInt(_ stmt: OpaquePointer, _ index: Int32) -> Int64? {
         if sqlite3_column_type(stmt, index) == SQLITE_NULL { return nil }
         return sqlite3_column_int64(stmt, index)
     }
 
-    private func columnDouble(_ stmt: OpaquePointer, _ index: Int32) -> Double? {
+    private nonisolated func columnDouble(_ stmt: OpaquePointer, _ index: Int32) -> Double? {
         if sqlite3_column_type(stmt, index) == SQLITE_NULL { return nil }
         return sqlite3_column_double(stmt, index)
     }
 
-    private func queryInt(_ sql: String) throws -> Int64 {
+    private nonisolated func queryInt(_ sql: String) throws -> Int64 {
         let stmt = try prepare(sql)
         defer { sqlite3_finalize(stmt) }
         guard sqlite3_step(stmt) == SQLITE_ROW else { return 0 }
         return sqlite3_column_int64(stmt, 0)
     }
 
-    private func stepDone(_ stmt: OpaquePointer) throws {
+    private nonisolated func stepDone(_ stmt: OpaquePointer) throws {
         let code = sqlite3_step(stmt)
         guard code == SQLITE_DONE || code == SQLITE_ROW else {
             throw CatalogError.message("SQLite step failed (\(code)): \(lastError())")
@@ -464,7 +468,7 @@ public actor CatalogStore {
             folderID: columnText(stmt, 2) ?? "",
             relativePath: columnText(stmt, 3) ?? "",
             filename: columnText(stmt, 4) ?? "",
-            extension: columnText(stmt, 5) ?? "",
+            fileExtension: columnText(stmt, 5) ?? "",
             kind: AssetKind(rawValue: columnText(stmt, 6) ?? "other") ?? .other,
             fileSize: columnInt(stmt, 7) ?? 0,
             mtimeNS: columnInt(stmt, 8) ?? 0,
@@ -526,7 +530,7 @@ public actor CatalogStore {
             var updated = existing
             updated.folderID = asset.folderID
             updated.filename = asset.filename
-            updated.extension = asset.extension
+            updated.fileExtension = asset.fileExtension
             updated.kind = asset.kind
             updated.fileSize = asset.fileSize
             updated.mtimeNS = asset.mtimeNS
@@ -548,7 +552,7 @@ public actor CatalogStore {
             defer { sqlite3_finalize(stmt) }
             bindText(stmt, 1, updated.folderID)
             bindText(stmt, 2, updated.filename)
-            bindText(stmt, 3, updated.extension)
+            bindText(stmt, 3, updated.fileExtension)
             bindText(stmt, 4, updated.kind.rawValue)
             bindInt(stmt, 5, updated.fileSize)
             bindInt(stmt, 6, updated.mtimeNS)
@@ -581,7 +585,7 @@ public actor CatalogStore {
         bindText(stmt, 3, inserted.folderID)
         bindText(stmt, 4, inserted.relativePath)
         bindText(stmt, 5, inserted.filename)
-        bindText(stmt, 6, inserted.extension)
+        bindText(stmt, 6, inserted.fileExtension)
         bindText(stmt, 7, inserted.kind.rawValue)
         bindInt(stmt, 8, inserted.fileSize)
         bindInt(stmt, 9, inserted.mtimeNS)
@@ -1055,7 +1059,7 @@ public actor CatalogStore {
         return result
     }
 
-    private func seedExportPresetsIfNeeded() throws {
+    private nonisolated func seedExportPresetsIfNeeded() throws {
         let count = try queryInt("SELECT COUNT(*) FROM export_presets")
         guard count == 0 else { return }
         for preset in ExportPreset.seedPresets {
