@@ -100,7 +100,11 @@ final class PHOTOTests: XCTestCase {
         let probeURL = folder.appendingPathComponent("DSC0002.jpg")
         let probeData = try Data(contentsOf: probeURL)
         let probeHasMake = probeData.range(of: Data("FUJIFILM".utf8)) != nil
-        let probeProps = CGImageSourceCreateWithURL(probeURL as CFURL, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as NSDictionary }
+        var probeProps: NSDictionary?
+        if let probeSource = CGImageSourceCreateWithURL(probeURL as CFURL, nil),
+           let copied = CGImageSourceCopyPropertiesAtIndex(probeSource, 0, nil) {
+            probeProps = copied as NSDictionary
+        }
         XCTAssertTrue(probeHasMake && probeProps?["TIFF"] != nil, "PROBE bytes=\(probeHasMake) props=\(String(describing: probeProps)) direct=\(BrowsePipeline.readImageMetadata(url: probeURL))")
 
         let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog.sqlite3"))
