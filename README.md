@@ -136,7 +136,7 @@ xcodebuild test -project PHOTO.xcodeproj -scheme PHOTO \
 ```
 
 CI (GitHub Actions, `macos-15` arm64) runs the Rust tests, the full Swift suite
-(33 tests), a launch screenshot smoke test, section screenshots, and DMG
+(34 tests), a launch screenshot smoke test, section screenshots, and DMG
 packaging on every push. Pushing a `v*` tag builds again and publishes a GitHub
 Release with the DMG attached.
 
