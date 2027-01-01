@@ -138,8 +138,8 @@ public enum MetadataService {
             if let value = scalar(in: description, uri: NS.iptcCore, localName: "Location") { metadata.sublocation = value }
             let scenes = bagItems(in: description, uri: NS.iptcCore, localName: "Scene")
             if !scenes.isEmpty { metadata.sceneCodes = scenes }
-            let subjects = bagItems(in: description, uri: NS.iptcCore, localName: "SubjectCode")
-            if !subjects.isEmpty { metadata.subjectCodes = subjects }
+            let subjectCodesFound = bagItems(in: description, uri: NS.iptcCore, localName: "SubjectCode")
+            if !subjectCodesFound.isEmpty { metadata.subjectCodes = subjectCodesFound }
             if let value = scalar(in: description, uri: NS.xmpRights, localName: "UsageTerms") { metadata.usageTerms = value }
             if let value = scalar(in: description, uri: NS.xmpRights, localName: "WebStatement") { metadata.webStatement = value }
             let persons = bagItems(in: description, uri: NS.iptcExt, localName: "PersonInImage")
