@@ -229,9 +229,14 @@ public enum MetadataService {
             throw MetadataError.message("Not an EXIF APP1 segment")
         }
         let layout = try jpegLayout(data: data)
-        guard layout.exifRange == nil else { return data }
         var bytes = [UInt8](data)
-        bytes.insert(contentsOf: segmentBytes, at: layout.insertionIndex)
+        if let existingEXIF = layout.exifRange {
+            // The encoder may have written a placeholder EXIF segment; the
+            // carried source segment replaces it wholesale.
+            bytes.replaceSubrange(existingEXIF, with: segmentBytes)
+        } else {
+            bytes.insert(contentsOf: segmentBytes, at: layout.insertionIndex)
+        }
         return Data(bytes)
     }
 

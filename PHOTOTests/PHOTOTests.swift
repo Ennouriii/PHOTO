@@ -353,7 +353,7 @@ final class PHOTOTests: XCTestCase {
 
     func testExportPreservesSourceEXIFAndPatchesPixelDimensions() throws {
         let source = tempRoot.appendingPathComponent("exif-source.jpg")
-        try writeJPEG(url: source, width: 64, height: 48, make: "FUJIFILM", model: "X-H2S", date: "2026:01:02 03:04:05")
+        try writeJPEG(url: source, width: 128, height: 96, make: "FUJIFILM", model: "X-H2S", date: "2026:01:02 03:04:05")
         let destination = tempRoot.appendingPathComponent("delivery-exif", isDirectory: true)
         let asset = AssetRecord(
             volumeID: "volume",
@@ -373,7 +373,7 @@ final class PHOTOTests: XCTestCase {
             adjustments: Adjustments(),
             existingXMPPacket: nil
         )
-        let preset = ExportPreset(id: "test-exif", name: "Test EXIF", maxBytes: 250_000, maxDimension: 32)
+        let preset = ExportPreset(id: "test-exif", name: "Test EXIF", maxBytes: 250_000, maxDimension: 64)
         let report = ExportService.export(items: [item], destination: destination, preset: preset)
         XCTAssertEqual(report.exportedCount, 1)
         let result = try XCTUnwrap(report.results.first)
@@ -383,7 +383,7 @@ final class PHOTOTests: XCTestCase {
         XCTAssertEqual(meta.make, "FUJIFILM")
         XCTAssertEqual(meta.model, "X-H2S")
         XCTAssertEqual(meta.captureTime?.contains("2026-01-02"), true)
-        XCTAssertEqual(meta.width, 32)
+        XCTAssertEqual(meta.width, 64)
 
         // EXIF pixel dimensions must describe the delivered pixels, not the source.
         let sourceRef = try XCTUnwrap(CGImageSourceCreateWithURL(output as CFURL, nil))
