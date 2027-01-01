@@ -62,7 +62,12 @@ public enum BrowsePipeline {
         else { return ImageFileMetadata() }
 
         func dictionary(_ key: String) -> [String: Any] {
-            properties[key] as? [String: Any] ?? [:]
+            guard let nsDictionary = properties[key] as? NSDictionary else { return [:] }
+            var result: [String: Any] = [:]
+            for (entryKey, entryValue) in nsDictionary {
+                if let stringKey = entryKey as? String { result[stringKey] = entryValue }
+            }
+            return result
         }
         func string(_ dict: [String: Any], _ key: String) -> String? {
             (dict[key] as? NSString).map(String.init) ?? (dict[key] as? String)

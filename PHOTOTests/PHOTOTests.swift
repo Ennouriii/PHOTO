@@ -105,7 +105,6 @@ final class PHOTOTests: XCTestCase {
         XCTAssertEqual(summary.filesIndexed, 2)
         let assets = try await store.assets()
         XCTAssertEqual(assets.count, 2)
-        XCTAssertTrue(assets.contains { $0.cameraModel == "X-H2S" }, "stored models=\(assets.map { $0.cameraModel ?? "<nil>" }) makes=\(assets.map { $0.cameraMake ?? "<nil>" }) direct=\(String(describing: BrowsePipeline.readImageMetadata(url: folder.appendingPathComponent("DSC0002.jpg"))))")
         let fuji = try XCTUnwrap(assets.first { $0.cameraModel == "X-H2S" })
         XCTAssertNotNil(fuji.cameraBodyID)
         XCTAssertEqual(fuji.captureTime?.contains("2026-01-02"), true)
@@ -404,6 +403,20 @@ final class PHOTOTests: XCTestCase {
     private func writeJPEG(url: URL, width: Int, height: Int, make: String? = nil, model: String? = nil, date: String? = nil) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let image = makeCGImage(width: width, height: height)
+        // Step 1: encode a clean JPEG. (CGImageDestinationAddImage silently
+        // drops TIFF/EXIF metadata dictionaries on this SDK; the documented
+        // working route is AddImageFromSource over an encoded source.)
+        let clean = NSMutableData()
+        let cleanDestination = CGImageDestinationCreateWithData(clean as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(cleanDestination, image, ["LossyCompressionQuality": 0.9] as CFDictionary)
+        XCTAssertTrue(CGImageDestinationFinalize(cleanDestination))
+        guard make != nil || model != nil || date != nil,
+              let source = CGImageSourceCreateWithData(clean as CFData, nil)
+        else {
+            try Data(clean).write(to: url)
+            return
+        }
+        // Step 2: re-wrap the encoded JPEG carrying the requested metadata.
         let data = NSMutableData()
         let destination = CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil)!
         var properties: [String: Any] = ["LossyCompressionQuality": 0.9]
@@ -414,7 +427,7 @@ final class PHOTOTests: XCTestCase {
         if let date {
             properties["Exif"] = ["DateTimeOriginal": date]
         }
-        CGImageDestinationAddImage(destination, image, properties as CFDictionary)
+        CGImageDestinationAddImageFromSource(destination, source, 0, properties as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         try Data(data).write(to: url)
     }

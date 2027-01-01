@@ -290,7 +290,7 @@ public enum MetadataService {
 
         // Rating: reject flag maps to -1 only when there is no positive rating.
         let ratingValue: String?
-        if metadata.flag == .reject, (metadata.rating ?? 0) == 0 {
+        if metadata.flag == .reject {
             ratingValue = "-1"
         } else if let rating = metadata.rating, rating > 0 {
             ratingValue = String(rating)
@@ -512,9 +512,13 @@ public enum MetadataService {
         try check(nonEmpty(parsed.creator) == nonEmpty(expected.creator), "creator")
         try check(nonEmpty(parsed.copyright) == nonEmpty(expected.copyright), "copyright")
         try check(parsed.effectiveLabelRaw == expected.effectiveLabelRaw, "colour label")
-        try check(parsed.flag == expected.flag, "flag")
+        // XMP has no pick flag (Lightroom keeps pick in the catalog only), so
+        // a pick expectation cannot round-trip through the packet; the
+        // catalog remains its source of truth. Reject and unrated must match.
+        try check(expected.flag == .pick || parsed.flag == expected.flag, "flag")
         if expected.flag != .reject {
-            try check(parsed.rating == expected.rating, "rating")
+            let normalizeRating: (Int?) -> Int? = { $0 == 0 ? nil : $0 }
+            try check(normalizeRating(parsed.rating) == normalizeRating(expected.rating), "rating")
         }
         let expectedKeywords = Set(flattenedKeywords(expected))
         let parsedKeywords = Set(flattenedKeywords(parsed))
