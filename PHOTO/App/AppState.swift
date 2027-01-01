@@ -100,7 +100,7 @@ final class AppState: ObservableObject {
         guard FileManager.default.fileExists(atPath: folder.path) else { return }
         let store = self.store
         _ = try? await Task.detached {
-            try IngestService.scan(
+            try await IngestService.scan(
                 folderURL: folder,
                 volumeRootOverride: folder.deletingLastPathComponent(),
                 store: store
