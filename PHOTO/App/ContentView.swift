@@ -661,6 +661,26 @@ private struct SettingsSectionView: View {
                 }
 
                 Divider()
+                Text("Preview cache").font(.headline)
+                Text("Persistent embedded-preview cache: previously browsed assignments reopen without regenerating previews, and previews stay available while a volume is disconnected. The cache never replaces originals.")
+                    .foregroundStyle(.secondary)
+                LabeledContent("Directory", value: state.cacheDirectoryPath)
+                LabeledContent("Size on disk", value: byteString(state.cacheSizeBytes))
+                HStack(spacing: 8) {
+                    TextField("Limit (MB, 0 = unlimited)", value: $state.cacheLimitMB, format: .number)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(width: 200)
+                    Button("Choose Directory…") {
+                        if let url = state.pickFolder(prompt: "Cache Here", createDirectories: true) {
+                            state.setCacheDirectory(url)
+                        }
+                    }
+                    Button("Clear Cache", role: .destructive) { state.clearPreviewCache() }
+                    Spacer()
+                }
+                .onChange(of: state.cacheLimitMB) { _, newValue in state.setCacheLimitMB(newValue) }
+
+                Divider()
                 Text("Camera bodies").font(.headline)
                 Text("Photos whose EXIF make/model match a body here are linked to it automatically at scan time.")
                     .foregroundStyle(.secondary)

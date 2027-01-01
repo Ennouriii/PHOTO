@@ -827,6 +827,22 @@ public actor CatalogStore {
         try stepDone(stmt)
     }
 
+    public func removeCacheFile(relativePath: String) throws {
+        let stmt = try prepare("DELETE FROM cache_files WHERE relative_path = ?")
+        defer { sqlite3_finalize(stmt) }
+        bindText(stmt, 1, relativePath)
+        try stepDone(stmt)
+    }
+
+    @discardableResult
+    public func clearCacheFiles() throws -> Int {
+        let stmt = try prepare("DELETE FROM cache_files")
+        defer { sqlite3_finalize(stmt) }
+        try stepDone(stmt)
+        guard let db = dbHandle.pointer else { return 0 }
+        return Int(sqlite3_changes(db))
+    }
+
     // MARK: - Adjustments
 
     public func adjustments(assetID: String) throws -> Adjustments? {

@@ -144,6 +144,83 @@ final class PHOTOTests: XCTestCase {
         XCTAssertEqual(DecodeCounter.shared.value, 0)
     }
 
+    // MARK: - Preview cache (v1.1)
+
+    func testEmbeddedPreviewNeverFullDecodesRAWWithoutPreview() throws {
+        // JPEG bytes under a RAW name and no embedded preview: browsing
+        // thumbnails for RAW must return nil instead of decoding.
+        let rawNamed = tempRoot.appendingPathComponent("nopreview.RAF")
+        try writeJPEG(url: rawNamed, width: 48, height: 32)
+        XCTAssertNil(BrowsePipeline.embeddedPreview(url: rawNamed, maxPixelSize: 320))
+        XCTAssertNil(BrowsePipeline.thumbnail(url: rawNamed, maxPixelSize: 320))
+
+        // The same bytes as JPEG may use the bounded thumbnail render.
+        let jpegNamed = tempRoot.appendingPathComponent("thumb-ok.jpg")
+        try writeJPEG(url: jpegNamed, width: 48, height: 32)
+        XCTAssertNotNil(BrowsePipeline.thumbnail(url: jpegNamed, maxPixelSize: 320))
+    }
+
+    func testPreviewCacheServesOfflineAndInvalidatesOnChange() throws {
+        let directory = tempRoot.appendingPathComponent("preview-cache", isDirectory: true)
+        let source = tempRoot.appendingPathComponent("photo.jpg")
+        try writeJPEG(url: source, width: 64, height: 48)
+        let stat = try FileFingerprint.stat(url: source)
+        let asset = AssetRecord(
+            volumeID: "volume", folderID: "folder", relativePath: "photo.jpg",
+            filename: "photo.jpg", fileExtension: "jpg", kind: .jpeg,
+            fileSize: stat.size, mtimeNS: stat.mtimeNS
+        )
+        let cache = PreviewCache(directory: directory, maxBytes: 10_000_000)
+
+        let first = try XCTUnwrap(cache.image(for: asset, sourceURL: source, maxPixelSize: 320))
+        XCTAssertEqual(first.width, 64)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 1)
+
+        // Volume disconnected: source gone, catalogued stat is the identity.
+        try FileManager.default.removeItem(at: source)
+        let offline = try XCTUnwrap(cache.image(for: asset, sourceURL: source, maxPixelSize: 320))
+        XCTAssertEqual(offline.width, 64)
+
+        // Source replaced on disk: live stat changes the key; no stale hit.
+        try writeJPEG(url: source, width: 32, height: 24)
+        let changed = try XCTUnwrap(cache.image(for: asset, sourceURL: source, maxPixelSize: 320))
+        XCTAssertEqual(changed.width, 32)
+    }
+
+    func testPreviewCacheEvictionKeepsNewestAndClearEmpties() throws {
+        let directory = tempRoot.appendingPathComponent("preview-cache-evict", isDirectory: true)
+        var evicted: [String] = []
+        let cache = PreviewCache(directory: directory, maxBytes: 1, onEvict: { evicted.append($0) })
+
+        for index in 0..<4 {
+            let source = tempRoot.appendingPathComponent("p\(index).jpg")
+            try writeJPEG(url: source, width: 32, height: 24)
+            let stat = try FileFingerprint.stat(url: source)
+            let asset = AssetRecord(
+                volumeID: "volume", folderID: "folder", relativePath: "p\(index).jpg",
+                filename: "p\(index).jpg", fileExtension: "jpg", kind: .jpeg,
+                fileSize: stat.size, mtimeNS: stat.mtimeNS
+            )
+            _ = cache.image(for: asset, sourceURL: source, maxPixelSize: 320)
+        }
+
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 1)
+        XCTAssertEqual(evicted.count, 3)
+
+        cache.clearAll()
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 0)
+        XCTAssertEqual(cache.currentSizeBytes(), 0)
+    }
+
+    func testCatalogCacheFileRecordsRemoveAndClear() async throws {
+        let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog-cache.sqlite3"))
+        try await store.recordCacheFile(assetID: "a1", kind: "preview", relativePath: "k1.jpg", byteSize: 100, width: 10, height: 8, sourceFingerprint: "fp1")
+        try await store.removeCacheFile(relativePath: "k1.jpg")
+        try await store.recordCacheFile(assetID: "a1", kind: "preview", relativePath: "k2.jpg", byteSize: 120, width: 12, height: 9, sourceFingerprint: "fp2")
+        let cleared = try await store.clearCacheFiles()
+        XCTAssertEqual(cleared, 1)
+    }
+
     // MARK: - Metadata
 
     func testSidecarPreservesUnknownNamespaceAndFields() throws {

@@ -23,6 +23,9 @@ final class AppState: ObservableObject {
     @Published private(set) var resourcePacks: [ResourcePackRecord] = []
     @Published private(set) var catalogPath: String = ""
     @Published var integrityResult: String?
+    @Published var cacheDirectoryPath: String = ""
+    @Published var cacheLimitMB: Double = 2048
+    @Published private(set) var cacheSizeBytes: Int64 = 0
 
     // Settings form fields.
     @Published var newBodyMake = ""
@@ -34,6 +37,7 @@ final class AppState: ObservableObject {
 
     let store: CatalogStore
     let applicationSupport: URL
+    private(set) var previewCache: PreviewCache
     private var thumbnailCache: [String: NSImage] = [:]
 
     init(catalogURL: URL? = nil) {
@@ -60,6 +64,17 @@ final class AppState: ObservableObject {
         } else {
             fatalError("PHOTO could not open a catalog database")
         }
+        let defaults = UserDefaults.standard
+        cacheDirectoryPath = defaults.string(forKey: "previewCacheDirectory")
+            ?? applicationSupport.appendingPathComponent("preview-cache", isDirectory: true).path
+        let storedLimit = defaults.double(forKey: "previewCacheLimitMB")
+        cacheLimitMB = storedLimit > 0 ? storedLimit : 2048
+        previewCache = Self.makePreviewCache(
+            directory: URL(fileURLWithPath: cacheDirectoryPath),
+            limitMB: cacheLimitMB,
+            store: store
+        )
+        refreshCacheSize()
         Task { await reload() }
     }
 
@@ -92,8 +107,8 @@ final class AppState: ObservableObject {
 
     func thumbnail(for asset: AssetRecord) -> NSImage? {
         if let cached = thumbnailCache[asset.id] { return cached }
-        guard let url = assetURL(asset), isAvailable(asset),
-              let cgImage = BrowsePipeline.thumbnail(url: url, maxPixelSize: 320)
+        guard let url = assetURL(asset),
+              let cgImage = previewCache.image(for: asset, sourceURL: url, maxPixelSize: 320)
         else { return nil }
         let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
         thumbnailCache[asset.id] = image
@@ -116,6 +131,7 @@ final class AppState: ObservableObject {
         } catch {
             statusMessage = "Catalog reload failed: \(error.localizedDescription)"
         }
+        refreshCacheSize()
     }
 
     func select(_ asset: AssetRecord) {
@@ -431,6 +447,64 @@ final class AppState: ObservableObject {
                 statusMessage = "Removing resource pack failed: \(error.localizedDescription)"
             }
         }
+    }
+
+    // MARK: - Preview cache administration
+
+    private static func makePreviewCache(directory: URL, limitMB: Double, store: CatalogStore) -> PreviewCache {
+        PreviewCache(
+            directory: directory,
+            maxBytes: limitMB > 0 ? Int64(limitMB * 1_024 * 1_024) : 0,
+            onRecord: { entry in
+                Task {
+                    try? await store.recordCacheFile(
+                        assetID: entry.assetID,
+                        kind: entry.kind,
+                        relativePath: entry.relativePath,
+                        byteSize: entry.byteSize,
+                        width: entry.width,
+                        height: entry.height,
+                        sourceFingerprint: entry.sourceFingerprint
+                    )
+                }
+            },
+            onEvict: { relativePath in
+                Task { try? await store.removeCacheFile(relativePath: relativePath) }
+            }
+        )
+    }
+
+    func refreshCacheSize() {
+        cacheSizeBytes = previewCache.currentSizeBytes()
+    }
+
+    func setCacheDirectory(_ url: URL) {
+        guard url.path != cacheDirectoryPath else { return }
+        cacheDirectoryPath = url.path
+        UserDefaults.standard.set(url.path, forKey: "previewCacheDirectory")
+        previewCache = Self.makePreviewCache(directory: url, limitMB: cacheLimitMB, store: store)
+        thumbnailCache.removeAll()
+        refreshCacheSize()
+        statusMessage = "Preview cache directory changed. Files in the previous location were left untouched."
+    }
+
+    func setCacheLimitMB(_ value: Double) {
+        let clamped = max(0, value)
+        guard clamped != cacheLimitMB else { return }
+        cacheLimitMB = clamped
+        UserDefaults.standard.set(clamped, forKey: "previewCacheLimitMB")
+        previewCache.maxBytes = clamped > 0 ? Int64(clamped * 1_024 * 1_024) : 0
+        statusMessage = clamped == 0
+            ? "Preview cache limit removed (unlimited)."
+            : "Preview cache limit updated; oldest previews evict first."
+    }
+
+    func clearPreviewCache() {
+        previewCache.clearAll()
+        Task { try? await store.clearCacheFiles() }
+        thumbnailCache.removeAll()
+        refreshCacheSize()
+        statusMessage = "Preview cache cleared."
     }
 
     // MARK: - Panels
