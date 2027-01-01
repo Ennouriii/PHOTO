@@ -1,0 +1,67 @@
+name: Environment probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  checks: write
+  contents: read
+
+jobs:
+  probe:
+    name: Probe macOS toolchain
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPORT: ${{ github.workspace }}/env-report.txt
+    steps:
+      - name: Probe environment
+        run: |
+          {
+            echo "=== HOST ==="
+            date -u +"%Y-%m-%dT%H:%M:%SZ"
+            uname -a
+            sw_vers
+            echo "HOME=$HOME"
+            echo "ARCH=$(uname -m)"
+            df -h / | tail -1
+            echo "=== XCODE / SWIFT ==="
+            xcodebuild -version
+            swift --version
+            xcrun --show-sdk-path
+            xcrun --show-sdk-version
+            xcodebuild -showsdks
+            echo "=== RUST ==="
+            if command -v rustc >/dev/null 2>&1; then
+              rustc --version
+              cargo --version
+              rustup show active-toolchain 2>&1 || true
+            else
+              echo "rustc: NOT INSTALLED"
+              echo "cargo: NOT INSTALLED"
+            fi
+            echo "=== TOOLS ==="
+            for t in sqlite3 exiftool pkg-config brew make cmake clang git python3; do
+              if command -v "$t" >/dev/null 2>&1; then
+                printf "%-12s %s\n" "$t" "$("$t" --version 2>&1 | head -1)"
+              else
+                printf "%-12s NOT INSTALLED\n" "$t"
+              fi
+            done
+            echo "=== LIBS ==="
+            pkg-config --modversion libraw 2>&1 || echo "libraw: NOT FOUND via pkg-config"
+            pkg-config --modversion sqlite3 2>&1 || echo "sqlite3 pc: NOT FOUND"
+            echo "=== GRAPHICAL SESSION ==="
+            echo "DISPLAY=${DISPLAY:-<unset>}"
+            echo "GUI_SESSION_CHECK: $(launchctl print gui/$(id -u) >/dev/null 2>&1 && echo 'gui domain exists' || echo 'no gui domain')"
+          } > "$REPORT" 2>&1
+          cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+          BODY=$(cat "$REPORT")
+          gh api --method POST repos/"${{ github.repository }}"/check-runs \
+            -f name='Environment Probe Report' \
+            -f head_sha="${{ github.sha }}" \
+            -f status='completed' \
+            -f conclusion='success' \
+            -f 'output[title]=macOS runner environment report' \
+            -f "output[summary]=$BODY"
