@@ -1087,6 +1087,7 @@ final class PHOTOTests: XCTestCase {
         if let runnerTemp = ProcessInfo.processInfo.environment["RUNNER_TEMP"] {
             try? text.write(toFile: (runnerTemp as NSString).appendingPathComponent("photo-benchmarks.txt"), atomically: true, encoding: .utf8)
         }
+        try? text.write(toFile: (NSTemporaryDirectory() as NSString).appendingPathComponent("photo-benchmarks.txt"), atomically: true, encoding: .utf8)
         // Generous regression budgets for shared CI runners. Tighten once
         // a local Apple Silicon baseline exists (docs/14-v11-benchmarks.md).
         XCTAssertLessThan(ingestSeconds, 60, "ingest budget exceeded")
