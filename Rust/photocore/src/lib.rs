@@ -12,13 +12,6 @@ pub const ABI_VERSION: u32 = 1;
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// C representation shared with `photocore.h`.
-#[repr(C)]
-pub struct PhotocoreBuffer {
-    pub data: *const u8,
-    pub len: usize,
-}
-
 fn fnv1a64<'a>(chunks: impl IntoIterator<Item = &'a [u8]>) -> u64 {
     let mut hash = FNV_OFFSET_BASIS;
     for chunk in chunks {
@@ -36,37 +29,58 @@ pub extern "C" fn photocore_abi_version() -> u32 {
     ABI_VERSION
 }
 
-/// Computes FNV-1a 64 over the concatenation of `count` buffers.
+/// Computes FNV-1a 64 over consecutive chunks of one contiguous buffer.
 ///
-/// A null `buffers` pointer is valid only when `count` is zero. Individual
-/// null data pointers are treated as empty buffers when their length is
-/// zero and make the whole call return zero when paired with a non-zero
-/// length, rather than dereferencing invalid memory.
+/// `chunk_lengths` describes successive slices of `data`; their sum must not
+/// exceed `data_len`. A null `data` pointer is valid only when `data_len`
+/// is zero, and a null `chunk_lengths` pointer is valid only when
+/// `chunk_count` is zero. Invalid combinations return zero rather than
+/// dereferencing invalid memory. Extra trailing bytes beyond the described
+/// chunks are ignored.
 #[no_mangle]
-pub extern "C" fn photocore_batch_fnv1a64(buffers: *const PhotocoreBuffer, count: usize) -> u64 {
-    if count == 0 {
+pub extern "C" fn photocore_batch_fnv1a64(
+    data: *const u8,
+    data_len: usize,
+    chunk_lengths: *const usize,
+    chunk_count: usize,
+) -> u64 {
+    if chunk_count == 0 {
         return FNV_OFFSET_BASIS;
     }
-    if buffers.is_null() {
+    if data_len == 0 || chunk_lengths.is_null() {
+        // Zero-length chunks are valid even with no byte storage, but the
+        // length array itself is required whenever chunks are described.
+        if data_len == 0 && !chunk_lengths.is_null() {
+            // SAFETY: by the caller contract, `chunk_lengths` points to
+            // `chunk_count` valid usize values for the duration of the call.
+            let lengths = unsafe { slice::from_raw_parts(chunk_lengths, chunk_count) };
+            if lengths.iter().all(|&len| len == 0) {
+                return FNV_OFFSET_BASIS;
+            }
+        }
+        return 0;
+    }
+    if data.is_null() {
         return 0;
     }
 
-    // SAFETY: the caller promises that `buffers` points to `count` valid
-    // PhotocoreBuffer values for the duration of this call. Each referenced
-    // byte slice is validated for null-with-length before it is sliced.
-    let buffers = unsafe { slice::from_raw_parts(buffers, count) };
-    let mut chunks = Vec::with_capacity(buffers.len());
-    for buffer in buffers {
-        if buffer.len == 0 {
-            chunks.push(&[][..]);
-            continue;
-        }
-        if buffer.data.is_null() {
+    // SAFETY: by the caller contract, `data` points to `data_len`
+    // initialized bytes and `chunk_lengths` points to `chunk_count` valid
+    // usize values for the duration of the call.
+    let bytes = unsafe { slice::from_raw_parts(data, data_len) };
+    let lengths = unsafe { slice::from_raw_parts(chunk_lengths, chunk_count) };
+
+    let mut offset = 0usize;
+    let mut chunks = Vec::with_capacity(lengths.len());
+    for &len in lengths {
+        let Some(end) = offset.checked_add(len) else {
+            return 0;
+        };
+        if end > bytes.len() {
             return 0;
         }
-        // SAFETY: by the caller contract above, `buffer.data` points to
-        // `buffer.len` initialized bytes for the duration of the call.
-        chunks.push(unsafe { slice::from_raw_parts(buffer.data, buffer.len) });
+        chunks.push(&bytes[offset..end]);
+        offset = end;
     }
 
     fnv1a64(chunks)
@@ -85,7 +99,10 @@ mod tests {
     #[test]
     fn empty_input_is_fnv_offset_basis() {
         assert_eq!(fnv1a64([] as [&[u8]; 0]), FNV_OFFSET_BASIS);
-        assert_eq!(photocore_batch_fnv1a64(std::ptr::null(), 0), FNV_OFFSET_BASIS);
+        assert_eq!(
+            photocore_batch_fnv1a64(std::ptr::null(), 0, std::ptr::null(), 0),
+            FNV_OFFSET_BASIS
+        );
     }
 
     #[test]
@@ -102,28 +119,24 @@ mod tests {
             fnv1a64([b"abc".as_slice()])
         );
 
-        let buffers = [
-            PhotocoreBuffer {
-                data: b"ab".as_ptr(),
-                len: 2,
-            },
-            PhotocoreBuffer {
-                data: b"c".as_ptr(),
-                len: 1,
-            },
-        ];
+        let lengths = [2usize, 1usize];
         assert_eq!(
-            photocore_batch_fnv1a64(buffers.as_ptr(), buffers.len()),
+            photocore_batch_fnv1a64(b"abc".as_ptr(), 3, lengths.as_ptr(), lengths.len()),
             0xe71f_a219_0541_574b
         );
     }
 
     #[test]
-    fn null_buffer_with_length_returns_zero() {
-        let buffer = PhotocoreBuffer {
-            data: std::ptr::null(),
-            len: 1,
-        };
-        assert_eq!(photocore_batch_fnv1a64(&buffer, 1), 0);
+    fn invalid_inputs_return_zero() {
+        let lengths = [1usize];
+        assert_eq!(
+            photocore_batch_fnv1a64(std::ptr::null(), 1, lengths.as_ptr(), 1),
+            0
+        );
+        assert_eq!(photocore_batch_fnv1a64(b"a".as_ptr(), 1, std::ptr::null(), 1), 0);
+        assert_eq!(
+            photocore_batch_fnv1a64(b"a".as_ptr(), 1, [2usize].as_ptr(), 1),
+            0
+        );
     }
 }
