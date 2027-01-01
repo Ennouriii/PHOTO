@@ -1305,12 +1305,34 @@ final class PHOTOTests: XCTestCase {
         let encoded = try JSONEncoder().encode(adjustments)
         XCTAssertEqual(try JSONDecoder().decode(Adjustments.self, from: encoded), adjustments)
 
-        // 3:2 frame, width 0.6 with the lock on → height 0.4, centred.
+        // 3:2 frame, width 0.6 with the lock on → height 0.6 (equal
+        // fractions preserve the pixel aspect), centred.
         let locked = adjustments.normalizedCropRect(frameAspect: 1.5)
         XCTAssertEqual(locked.width, 0.6, accuracy: 1e-9)
-        XCTAssertEqual(locked.height, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(locked.height, 0.6, accuracy: 1e-9)
         XCTAssertEqual(locked.x, 0.2, accuracy: 1e-9)
-        XCTAssertEqual(locked.y, 0.3, accuracy: 1e-9)
+        XCTAssertEqual(locked.y, 0.2, accuracy: 1e-9)
+
+        // Straightened canvas: fractions apply to the rotated bounding
+        // box (aspect 1.32) while the lock still targets the camera
+        // aspect (1.5): height fraction = 0.6 * 1.32 / 1.5 = 0.528.
+        let rotated = adjustments.normalizedCropRect(canvasAspect: 1.32, targetAspect: 1.5)
+        XCTAssertEqual(rotated.width, 0.6, accuracy: 1e-9)
+        XCTAssertEqual(rotated.height, 0.528, accuracy: 1e-9)
+        XCTAssertEqual(rotated.x, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(rotated.y, 0.236, accuracy: 1e-9)
+
+        // Full frame + lock must stay full on any canvas: straightening
+        // alone never crops (the v1.3 bug this fixes).
+        var straightenOnly = Adjustments()
+        straightenOnly.straightenDegrees = 10
+        let full = straightenOnly.normalizedCropRect(canvasAspect: 1.32, targetAspect: 1.5)
+        XCTAssertEqual(full.width, 1, accuracy: 1e-9)
+        XCTAssertEqual(full.height, 1, accuracy: 1e-9)
+        XCTAssertTrue(straightenOnly.isFullCrop)
+        straightenOnly.resetGeometry()
+        XCTAssertEqual(straightenOnly.straightenDegrees, 0)
+        XCTAssertTrue(straightenOnly.isDefault)
 
         // Unlocked crop is independent; centres clamp inside the frame.
         var free = Adjustments()
@@ -1366,10 +1388,63 @@ final class PHOTOTests: XCTestCase {
         straightened.straightenDegrees = 10
         let straightImage = try XCTUnwrap(RefineService.render(url: file, adjustments: straightened))
         XCTAssertGreaterThan(straightImage.width, 96, "rotating a landscape frame must grow the extent")
+        XCTAssertGreaterThan(straightImage.height, 64, "straightening alone must not crop the frame height")
+
+        // Preview renders run at preview size end-to-end.
+        let preview = try XCTUnwrap(RefineService.render(url: file, adjustments: straightened, maxDimension: 48))
+        XCTAssertLessThanOrEqual(max(preview.width, preview.height), 48)
+
+        // Straighten + explicit locked crop: output keeps the camera
+        // 3:2 aspect even though fractions apply to the rotated canvas.
+        var straightCropped = Adjustments()
+        straightCropped.straightenDegrees = 10
+        straightCropped.cropWidth = 0.6
+        straightCropped.cropLockAspect = true
+        let lockedImage = try XCTUnwrap(RefineService.render(url: file, adjustments: straightCropped))
+        let lockedAspect = Double(lockedImage.width) / Double(lockedImage.height)
+        XCTAssertEqual(lockedAspect, 1.5, accuracy: 0.04)
         XCTAssertNotEqual(
             ExportService.jpegData(image: straightImage, quality: 0.92),
             ExportService.jpegData(image: try XCTUnwrap(RefineService.render(url: file, adjustments: Adjustments())), quality: 0.92)
         )
+    }
+
+    func testLoupeZoomModeScales() {
+        // 4416x2944 embedded preview in a 1208x800 viewport.
+        let fit = LoupeZoomMode.fit.baseScale(imageWidth: 4416, imageHeight: 2944, containerWidth: 1208, containerHeight: 800)
+        XCTAssertEqual(fit, 800.0 / 2944.0, accuracy: 1e-9, "Fit is height-constrained in this wider-than-image viewport")
+        XCTAssertEqual(LoupeZoomMode.actual.baseScale(imageWidth: 4416, imageHeight: 2944, containerWidth: 1208, containerHeight: 800), 1, accuracy: 1e-9, "Actual is 1:1 pixels")
+        let fill = LoupeZoomMode.fill.baseScale(imageWidth: 4416, imageHeight: 2944, containerWidth: 1208, containerHeight: 800)
+        XCTAssertEqual(fill, 1208.0 / 4416.0, accuracy: 1e-9, "Fill is width-constrained here")
+        let fitSize = LoupeZoomMode.fit.displaySize(imageWidth: 4416, imageHeight: 2944, containerWidth: 1208, containerHeight: 800, manualScale: 1)
+        XCTAssertEqual(fitSize.width, 1200, accuracy: 1e-6)
+        XCTAssertEqual(fitSize.height, 800, accuracy: 1e-6)
+        let actualSize = LoupeZoomMode.actual.displaySize(imageWidth: 4416, imageHeight: 2944, containerWidth: 1208, containerHeight: 800, manualScale: 2)
+        XCTAssertEqual(actualSize.width, 8832, accuracy: 1e-6, "manual multiplier rides on the mode base")
+    }
+
+    func testFullSizeJPEG100PresetAndExactSearch() throws {
+        let preset = try XCTUnwrap(ExportPreset.seedPresets.first { $0.id == "full-size-jpeg-100" })
+        XCTAssertTrue(preset.isFullSizeJPEG100)
+        XCTAssertNil(preset.maxBytes)
+        XCTAssertNil(preset.maxDimension)
+        XCTAssertEqual(preset.qualityFloor, 1.0, accuracy: 1e-9)
+        XCTAssertFalse(try XCTUnwrap(ExportPreset.seedPresets.first { $0.id == "archive-jpeg" }).isFullSizeJPEG100)
+
+        var calls: [(Double, Double)] = []
+        let outcome = ExportService.findJPEG(maxBytes: nil, qualityFloor: 1.0, encode: { quality, scale in
+            calls.append((quality, scale))
+            return Data(count: 1234)
+        })
+        XCTAssertEqual(calls.count, 1, "JPEG 100% encodes exactly once")
+        XCTAssertEqual(calls.first?.0 ?? 0, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(calls.first?.1 ?? 0, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(outcome?.quality ?? 0, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(outcome?.compliant, true)
+
+        let capped = ExportService.findJPEG(maxBytes: 100, qualityFloor: 1.0, encode: { _, _ in Data(count: 1234) })
+        XCTAssertEqual(capped?.compliant, false, "an exact-100 encode over a byte cap is honestly non-compliant")
+        XCTAssertEqual(capped?.quality ?? 0, 1.0, accuracy: 1e-9)
     }
 
     // MARK: - Real RAF fixtures (P4 gate, docs/fixtures/xh2s-raf.md)
