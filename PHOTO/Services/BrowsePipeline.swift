@@ -58,64 +58,64 @@ public final class DecodeCounter: @unchecked Sendable {
 public enum BrowsePipeline {
     public static func readImageMetadata(url: URL) -> ImageFileMetadata {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any]
         else { return ImageFileMetadata() }
 
-        func dictionary(_ key: CFString) -> [CFString: Any] {
-            properties[key] as? [CFString: Any] ?? [:]
+        func dictionary(_ key: String) -> [String: Any] {
+            properties[key] as? [String: Any] ?? [:]
         }
-        func string(_ dict: [CFString: Any], _ key: CFString) -> String? {
+        func string(_ dict: [String: Any], _ key: String) -> String? {
             (dict[key] as? NSString).map(String.init) ?? (dict[key] as? String)
         }
-        func int(_ dict: [CFString: Any], _ key: CFString) -> Int? {
+        func int(_ dict: [String: Any], _ key: String) -> Int? {
             if let number = dict[key] as? NSNumber { return number.intValue }
             if let value = dict[key] as? Int { return value }
             return nil
         }
-        func double(_ dict: [CFString: Any], _ key: CFString) -> Double? {
+        func double(_ dict: [String: Any], _ key: String) -> Double? {
             if let number = dict[key] as? NSNumber { return number.doubleValue }
             if let value = dict[key] as? Double { return value }
             return nil
         }
 
-        let tiff = dictionary(kCGImagePropertyTIFFDictionary)
-        let exif = dictionary(kCGImagePropertyEXIFDictionary)
-        let iptc = dictionary(kCGImagePropertyIPTCDictionary)
-        let gps = dictionary(kCGImagePropertyGPSDictionary)
+        let tiff = dictionary("TIFF")
+        let exif = dictionary("Exif")
+        let iptc = dictionary("IPTC")
+        let gps = dictionary("GPS")
 
-        let rawCapture = string(exif, kCGImagePropertyEXIFDateTimeOriginal)
-            ?? string(tiff, kCGImagePropertyTIFFDateTime)
-        var latitude = double(gps, kCGImagePropertyGPSLatitude)
-        var longitude = double(gps, kCGImagePropertyGPSLongitude)
-        if let latitude, string(gps, kCGImagePropertyGPSLatitudeRef)?.uppercased() == "S" {
-            latitude = -abs(latitude)
+        let rawCapture = string(exif, "DateTimeOriginal")
+            ?? string(tiff, "DateTime")
+        var latitude = double(gps, "Latitude")
+        var longitude = double(gps, "Longitude")
+        if let value = latitude, string(gps, "LatitudeRef")?.uppercased() == "S" {
+            latitude = -abs(value)
         }
-        if let longitude, string(gps, kCGImagePropertyGPSLongitudeRef)?.uppercased() == "W" {
-            longitude = -abs(longitude)
+        if let value = longitude, string(gps, "LongitudeRef")?.uppercased() == "W" {
+            longitude = -abs(value)
         }
 
         var keywords: [String] = []
-        if let values = iptc[CFString("Keywords")] as? [String] {
+        if let values = iptc["Keywords"] as? [String] {
             keywords = values
-        } else if let values = iptc[CFString("Keywords")] as? [NSString] {
+        } else if let values = iptc["Keywords"] as? [NSString] {
             keywords = values.map(String.init)
-        } else if let value = string(iptc, CFString("Keywords")) {
+        } else if let value = string(iptc, "Keywords") {
             keywords = [value]
         }
 
         return ImageFileMetadata(
-            make: string(tiff, kCGImagePropertyTIFFMake),
-            model: string(tiff, kCGImagePropertyTIFFModel),
+            make: string(tiff, "Make"),
+            model: string(tiff, "Model"),
             captureTime: rawCapture.flatMap(convertEXIFDate),
-            width: int(properties, kCGImagePropertyPixelWidth),
-            height: int(properties, kCGImagePropertyPixelHeight),
-            orientation: int(tiff, kCGImagePropertyTIFFOrientation),
+            width: int(properties, "PixelWidth"),
+            height: int(properties, "PixelHeight"),
+            orientation: int(tiff, "Orientation"),
             gpsLatitude: latitude,
             gpsLongitude: longitude,
-            caption: string(iptc, CFString("Description")) ?? string(tiff, kCGImagePropertyTIFFImageDescription),
-            headline: string(iptc, CFString("Headline")),
-            creator: string(iptc, CFString("Byline")) ?? string(iptc, CFString("Creator")),
-            copyright: string(iptc, CFString("CopyrightNotice")),
+            caption: string(iptc, "Description") ?? string(tiff, "ImageDescription"),
+            headline: string(iptc, "Headline"),
+            creator: string(iptc, "Byline") ?? string(iptc, "Creator"),
+            copyright: string(iptc, "CopyrightNotice"),
             keywords: keywords
         )
     }

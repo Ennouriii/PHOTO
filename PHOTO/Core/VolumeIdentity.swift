@@ -53,9 +53,19 @@ public enum VolumeIdentity {
             .volumeIsInternalKey,
         ])
 
-        let uuid = values?.volumeIdentifier.map { data in
-            data.map { String(format: "%02x", $0) }.joined()
-        }
+        let uuid: String? = {
+            guard let identifier = values?.volumeIdentifier else { return nil }
+            if let data = identifier as? Data {
+                return data.map { String(format: "%02x", $0) }.joined()
+            }
+            if let number = identifier as? NSNumber {
+                return number.stringValue
+            }
+            if let string = identifier as? String {
+                return string
+            }
+            return "\(identifier)"
+        }()
         let fallbackName = root.lastPathComponent.isEmpty ? "Macintosh HD" : root.lastPathComponent
         let name = values?.volumeLocalizedName ?? fallbackName
         let isInternal = values?.volumeIsInternal ?? (root.path == "/")

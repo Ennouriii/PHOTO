@@ -402,13 +402,13 @@ final class PHOTOTests: XCTestCase {
         let image = makeCGImage(width: width, height: height)
         let data = NSMutableData()
         let destination = CGImageDestinationCreateWithData(data as CFMutableData, UTType.jpeg.identifier as CFString, 1, nil)!
-        var properties: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9]
-        var tiff: [CFString: Any] = [:]
-        if let make { tiff[kCGImagePropertyTIFFMake] = make }
-        if let model { tiff[kCGImagePropertyTIFFModel] = model }
-        if !tiff.isEmpty { properties[kCGImagePropertyTIFFDictionary] = tiff }
+        var properties: [String: Any] = ["LossyCompressionQuality": 0.9]
+        var tiff: [String: Any] = [:]
+        if let make { tiff["Make"] = make }
+        if let model { tiff["Model"] = model }
+        if !tiff.isEmpty { properties["TIFF"] = tiff }
         if let date {
-            properties[kCGImagePropertyEXIFDictionary] = [kCGImagePropertyEXIFDateTimeOriginal: date]
+            properties["Exif"] = ["DateTimeOriginal": date]
         }
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
