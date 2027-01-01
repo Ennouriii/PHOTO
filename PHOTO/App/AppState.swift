@@ -14,8 +14,16 @@ final class AppState: ObservableObject {
     @Published private(set) var isBusy = false
     @Published var statusMessage: String = "Ready"
     @Published var metadataDraft = PhotoMetadata()
+    /// The metadata as last loaded from catalog/file — the Metadata UI
+    /// compares the draft against this to mark modified fields.
+    @Published private(set) var metadataBaseline = PhotoMetadata()
     @Published var adjustmentsDraft = Adjustments()
-    @Published private(set) var refineImageData: Data?
+    /// Live Refine preview, rendered from the draft adjustments through
+    /// `RefineService` (shared GPU context, no JPEG round-trip).
+    @Published private(set) var refineCGImage: CGImage?
+    @Published private(set) var isRefineRendering = false
+    private var refineRenderTask: Task<Void, Never>?
+    private var refineRenderGeneration = 0
     @Published private(set) var relinkCandidates: [RelinkCandidateRecord] = []
     @Published private(set) var exportReport: ExportReport?
     @Published private(set) var exportPresets: [ExportPreset] = []
@@ -447,11 +455,12 @@ final class AppState: ObservableObject {
         resolved.colourLabel = asset.colourLabel
         resolved.externalLabelRaw = asset.externalLabelRaw
         metadataDraft = resolved
+        metadataBaseline = resolved
     }
 
     private func showAsset(_ asset: AssetRecord) {
         selectedAssetID = asset.id
-        refineImageData = nil
+        refineCGImage = nil
         loupeZoomScale = 1
         refineZoomScale = 1
         Task {
@@ -460,6 +469,9 @@ final class AppState: ObservableObject {
                 adjustmentsDraft = try await store.adjustments(assetID: asset.id) ?? Adjustments()
             } catch {
                 adjustmentsDraft = Adjustments()
+            }
+            if currentSection == .refine {
+                scheduleRefineRender()
             }
         }
     }
@@ -659,6 +671,7 @@ final class AppState: ObservableObject {
             saveAdjustments()
         case .resetRefineAdjustments:
             adjustmentsDraft = Adjustments()
+            scheduleRefineRender()
             statusMessage = "Refine draft reset. Save (⌘S) to persist; the original is never modified."
         case .zoomIn:
             if isLoupePresented { zoomLoupe(by: 1.25) } else { zoomRefine(by: 1.25) }
@@ -980,8 +993,9 @@ final class AppState: ObservableObject {
             largePreviewCache.removeAll()
             importThumbnailCache.removeAll()
             metadataDraft = PhotoMetadata()
+            metadataBaseline = PhotoMetadata()
             adjustmentsDraft = Adjustments()
-            refineImageData = nil
+            refineCGImage = nil
             await reload()
             await refreshMountedVolumes()
             refreshImportSources()
@@ -1071,25 +1085,59 @@ final class AppState: ObservableObject {
 
     // MARK: - Refine
 
-    func renderRefine() {
-        guard let asset = selectedAsset, let url = assetURL(asset), isAvailable(asset) else {
-            statusMessage = "The selected original is offline, so it cannot be rendered."
-            return
+    /// Aspect (width/height) of the frame being refined, for the crop
+    /// aspect lock. Uses the live render when available; rendering
+    /// re-enforces the lock against the true frame aspect regardless.
+    var refineFrameAspect: Double {
+        if let image = refineCGImage, image.height > 0 {
+            return Double(image.width) / Double(image.height)
         }
+        return 3.0 / 2.0
+    }
+
+    /// Sendable carrier for a rendered CGImage crossing from the
+    /// detached render task back to the main actor.
+    private struct RefineImageBox: @unchecked Sendable {
+        let image: CGImage?
+    }
+
+    /// Forces an immediate preview render (e.g. when entering Refine).
+    func renderRefine() {
+        scheduleRefineRender(immediate: true)
+    }
+
+    /// Debounced live preview: slider movements schedule a render
+    /// ~150 ms later; only the newest generation may publish its image,
+    /// so fast dragging never shows a stale frame. The render itself
+    /// runs off the main actor through the shared CIContext at preview
+    /// size (1600 px) — RAW full decode happens only here, never while
+    /// browsing.
+    func scheduleRefineRender(immediate: Bool = false) {
+        guard let asset = selectedAsset, let url = assetURL(asset), isAvailable(asset) else { return }
         let adjustments = adjustmentsDraft
-        isBusy = true
-        Task {
-            let data = await Task.detached { () -> Data? in
-                guard let cgImage = RefineService.render(url: url, adjustments: adjustments, maxDimension: 1600) else {
-                    return nil
-                }
-                return ExportService.jpegData(image: cgImage, quality: 0.92)
+        let assetID = asset.id
+        refineRenderGeneration += 1
+        let generation = refineRenderGeneration
+        refineRenderTask?.cancel()
+        isRefineRendering = true
+        refineRenderTask = Task { [weak self] in
+            if !immediate {
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            guard !Task.isCancelled else { return }
+            let boxed = await Task.detached(priority: .userInitiated) { () -> RefineImageBox in
+                RefineImageBox(image: RefineService.render(url: url, adjustments: adjustments, maxDimension: 1600))
             }.value
-            refineImageData = data
-            statusMessage = data == nil
-                ? "Refine render failed for \(asset.filename) (unsupported RAW decoder?)."
-                : "Refine preview rendered from \(asset.filename)."
-            isBusy = false
+            let cgImage = boxed.image
+            guard let self, !Task.isCancelled,
+                  self.refineRenderGeneration == generation,
+                  self.selectedAssetID == assetID
+            else { return }
+            self.refineCGImage = cgImage
+            self.isRefineRendering = false
+            if cgImage == nil {
+                self.statusMessage = "Refine render failed for \(asset.filename) (unsupported RAW decoder?)."
+            }
         }
     }
 

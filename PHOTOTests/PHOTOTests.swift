@@ -1262,4 +1262,353 @@ final class PHOTOTests: XCTestCase {
         XCTAssertEqual(pending.first?.assetID, assetID)
         XCTAssertNil(pending.first?.metadata.flag)
     }
+
+    // MARK: - Adjustments schema v2 / Refine pipeline (P1, P2)
+
+    func testAdjustmentsSchemaV2DecodesV1JSONTolerantly() throws {
+        // Payload as written by PHOTO 1.2.x (schemaVersion 1, brightness slider).
+        let v1 = """
+        {"schemaVersion":1,"engine":"apple-ciraw","exposure":0.5,"temperature":5200,"tint":10,\
+        "brightness":0.15,"contrast":1.2,"saturation":0.8,"sharpness":0.3,\
+        "luminanceNoiseReduction":0.2,"colorNoiseReduction":0.1}
+        """
+        let decoded = try JSONDecoder().decode(Adjustments.self, from: Data(v1.utf8))
+        XCTAssertEqual(decoded.schemaVersion, 2, "v1 payloads migrate to schema v2 on decode")
+        XCTAssertEqual(decoded.exposure, 0.5)
+        XCTAssertEqual(decoded.temperature, 5200)
+        XCTAssertEqual(decoded.tint, 10)
+        XCTAssertEqual(decoded.brightness, 0.15, "legacy brightness is retained so v1 adjustments render unchanged")
+        XCTAssertEqual(decoded.contrast, 1.2)
+        XCTAssertEqual(decoded.saturation, 0.8)
+        XCTAssertEqual(decoded.highlights, 0)
+        XCTAssertEqual(decoded.shadows, 0)
+        XCTAssertEqual(decoded.whites, 0)
+        XCTAssertEqual(decoded.blacks, 0)
+        XCTAssertEqual(decoded.straightenDegrees, 0)
+        XCTAssertEqual(decoded.cropWidth, 1)
+        XCTAssertEqual(decoded.cropHeight, 1)
+        XCTAssertTrue(decoded.cropLockAspect)
+        XCTAssertFalse(decoded.isDefault, "retained legacy brightness must keep the adjustment non-default")
+        XCTAssertTrue(Adjustments().isDefault)
+    }
+
+    func testAdjustmentsV2RoundTripAndCropRectMath() throws {
+        var adjustments = Adjustments()
+        adjustments.exposure = -1.25
+        adjustments.highlights = 0.5
+        adjustments.shadows = -0.25
+        adjustments.whites = 0.75
+        adjustments.blacks = -0.5
+        adjustments.straightenDegrees = -7.5
+        adjustments.cropWidth = 0.6
+        adjustments.cropLockAspect = true
+        let encoded = try JSONEncoder().encode(adjustments)
+        XCTAssertEqual(try JSONDecoder().decode(Adjustments.self, from: encoded), adjustments)
+
+        // 3:2 frame, width 0.6 with the lock on → height 0.4, centred.
+        let locked = adjustments.normalizedCropRect(frameAspect: 1.5)
+        XCTAssertEqual(locked.width, 0.6, accuracy: 1e-9)
+        XCTAssertEqual(locked.height, 0.4, accuracy: 1e-9)
+        XCTAssertEqual(locked.x, 0.2, accuracy: 1e-9)
+        XCTAssertEqual(locked.y, 0.3, accuracy: 1e-9)
+
+        // Unlocked crop is independent; centres clamp inside the frame.
+        var free = Adjustments()
+        free.cropLockAspect = false
+        free.cropWidth = 0.5
+        free.cropHeight = 0.25
+        free.cropCenterX = 0
+        free.cropCenterY = 1
+        let rect = free.normalizedCropRect(frameAspect: 1.5)
+        XCTAssertEqual(rect.width, 0.5, accuracy: 1e-9)
+        XCTAssertEqual(rect.height, 0.25, accuracy: 1e-9)
+        XCTAssertEqual(rect.x, 0, accuracy: 1e-9)
+        XCTAssertEqual(rect.y, 0.75, accuracy: 1e-9)
+    }
+
+    func testRefineLightControlsChangePixels() throws {
+        let file = tempRoot.appendingPathComponent("light.jpg")
+        try writeJPEG(url: file, width: 96, height: 64)
+        let before = try FileFingerprint.sha256Hex(url: file)
+
+        func rendered(_ mutate: (inout Adjustments) -> Void) throws -> Data {
+            var adjustments = Adjustments()
+            mutate(&adjustments)
+            let image = try XCTUnwrap(RefineService.render(url: file, adjustments: adjustments, maxDimension: 96))
+            return try XCTUnwrap(ExportService.jpegData(image: image, quality: 0.92))
+        }
+
+        let base = try rendered { _ in }
+        XCTAssertNotEqual(try rendered { $0.highlights = 1 }, base)
+        XCTAssertNotEqual(try rendered { $0.highlights = -1 }, base)
+        XCTAssertNotEqual(try rendered { $0.shadows = 1 }, base)
+        XCTAssertNotEqual(try rendered { $0.shadows = -1 }, base)
+        XCTAssertNotEqual(try rendered { $0.whites = 1 }, base)
+        XCTAssertNotEqual(try rendered { $0.whites = -1 }, base)
+        XCTAssertNotEqual(try rendered { $0.blacks = 1 }, base)
+        XCTAssertNotEqual(try rendered { $0.blacks = -1 }, base)
+        XCTAssertEqual(try FileFingerprint.sha256Hex(url: file), before, "Refine must never modify the original")
+    }
+
+    func testRefineGeometryCropAndStraighten() throws {
+        let file = tempRoot.appendingPathComponent("geometry.jpg")
+        try writeJPEG(url: file, width: 96, height: 64)
+
+        var cropped = Adjustments()
+        cropped.cropLockAspect = false
+        cropped.cropWidth = 0.5
+        cropped.cropHeight = 0.5
+        let cropImage = try XCTUnwrap(RefineService.render(url: file, adjustments: cropped))
+        XCTAssertEqual(cropImage.width, 48)
+        XCTAssertEqual(cropImage.height, 32)
+
+        var straightened = Adjustments()
+        straightened.straightenDegrees = 10
+        let straightImage = try XCTUnwrap(RefineService.render(url: file, adjustments: straightened))
+        XCTAssertGreaterThan(straightImage.width, 96, "rotating a landscape frame must grow the extent")
+        XCTAssertNotEqual(
+            ExportService.jpegData(image: straightImage, quality: 0.92),
+            ExportService.jpegData(image: try XCTUnwrap(RefineService.render(url: file, adjustments: Adjustments())), quality: 0.92)
+        )
+    }
+
+    // MARK: - Real RAF fixtures (P4 gate, docs/fixtures/xh2s-raf.md)
+
+    /// The owner's real-camera RAF corpus. Photographs are never
+    /// committed and CI never has them, so these tests skip there; on a
+    /// machine with the fixtures in place they are the D-RAW-1 harness.
+    private func realRAFFixtures() throws -> [URL] {
+        var directories: [URL] = []
+        if let env = ProcessInfo.processInfo.environment["PHOTO_FIXTURES_DIR"], !env.isEmpty {
+            directories.append(URL(fileURLWithPath: env, isDirectory: true))
+        }
+        let testsDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        directories.append(testsDirectory.deletingLastPathComponent().appendingPathComponent("PHOTO-fixtures"))
+        for directory in directories {
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else { continue }
+            let urls = names
+                .filter { $0.lowercased().hasSuffix(".raf") }
+                .sorted()
+                .map { directory.appendingPathComponent($0) }
+            if !urls.isEmpty { return urls }
+        }
+        throw XCTSkip("Real RAF fixtures not present — see docs/fixtures/xh2s-raf.md")
+    }
+
+    func testRealXHSRAFEmbeddedPreviewsAndMetadata() throws {
+        for url in try realRAFFixtures() {
+            let before = try FileFingerprint.sha256Hex(url: url)
+            let metadata = BrowsePipeline.readImageMetadata(url: url)
+            XCTAssertEqual(metadata.make?.uppercased(), "FUJIFILM", url.path)
+            XCTAssertEqual(metadata.model, "X-H2S", url.path)
+            XCTAssertEqual(metadata.orientation, 1, url.path)
+            XCTAssertGreaterThan(metadata.width ?? 0, 0, url.path)
+            XCTAssertGreaterThan(metadata.height ?? 0, 0, url.path)
+
+            DecodeCounter.shared.reset()
+            let thumb = try XCTUnwrap(BrowsePipeline.embeddedPreview(url: url, maxPixelSize: 320), url.path)
+            let preview = try XCTUnwrap(BrowsePipeline.embeddedPreview(url: url, maxPixelSize: 1600), url.path)
+            XCTAssertLessThanOrEqual(max(thumb.width, thumb.height), 320, url.path)
+            XCTAssertLessThanOrEqual(max(preview.width, preview.height), 1600, url.path)
+            XCTAssertEqual(DecodeCounter.shared.value, 0, "browsing a RAW must never full-decode: \(url.path)")
+            XCTAssertEqual(try FileFingerprint.sha256Hex(url: url), before, "reads must not modify the original")
+        }
+    }
+
+    func testRealXHSRAFRefineDecodeAndSidecar() throws {
+        let fixtures = try realRAFFixtures()
+        let source = try XCTUnwrap(fixtures.first)
+        // Work on a copy: the gate must never write to the corpus files.
+        let copy = tempRoot.appendingPathComponent(source.lastPathComponent)
+        try FileManager.default.copyItem(at: source, to: copy)
+        let before = try FileFingerprint.sha256Hex(url: copy)
+
+        DecodeCounter.shared.reset()
+        let base = try XCTUnwrap(RefineService.render(url: copy, adjustments: Adjustments(), maxDimension: 1600))
+        XCTAssertGreaterThanOrEqual(DecodeCounter.shared.value, 1, "Refine is the one place a full decode may happen")
+        XCTAssertLessThanOrEqual(max(base.width, base.height), 1600)
+
+        var brighter = Adjustments()
+        brighter.exposure = 1
+        brighter.highlights = 0.5
+        let exposed = try XCTUnwrap(RefineService.render(url: copy, adjustments: brighter, maxDimension: 1600))
+        XCTAssertNotEqual(
+            ExportService.jpegData(image: base, quality: 0.9),
+            ExportService.jpegData(image: exposed, quality: 0.9)
+        )
+        XCTAssertEqual(try FileFingerprint.sha256Hex(url: copy), before, "Refine rendering must not touch the original")
+
+        let metadata = PhotoMetadata(caption: "Gate probe — X-H2S fixture", rating: 4, colourLabel: .red)
+        _ = try MetadataService.writeSidecar(
+            metadata: metadata,
+            for: copy,
+            backupDirectory: tempRoot.appendingPathComponent("backups", isDirectory: true)
+        )
+        let loaded = MetadataService.loadMetadata(for: copy)
+        XCTAssertEqual(loaded.caption, "Gate probe — X-H2S fixture")
+        XCTAssertEqual(loaded.rating, 4)
+        XCTAssertEqual(loaded.colourLabel, .red)
+        XCTAssertEqual(try FileFingerprint.sha256Hex(url: copy), before, "RAW metadata lives in the sidecar; the original bytes are untouched")
+    }
+
+    // MARK: - IPTC metadata (P3, docs/20)
+
+    private func iptcRichMetadata() -> PhotoMetadata {
+        PhotoMetadata(
+            caption: "IPTC probe caption",
+            headline: "Probe headline",
+            creator: "Probe Creator",
+            copyright: "© Probe",
+            keywords: ["probe", "iptc"],
+            hierarchicalKeywords: ["Probe|IPTC"],
+            rating: 3,
+            colourLabel: .green,
+            descriptionWriter: "Writer One",
+            instructions: "Embargo until Friday",
+            creditLine: "Probe Wire",
+            source: "Probe Source",
+            dateCreated: "2026-12-17T09:37:41+01:00",
+            jobID: "JOB-42",
+            transmissionReference: "TR-7",
+            creatorJobTitle: "Staff Photographer",
+            creatorEmail: "creator@example.com",
+            creatorPhone: "+216 00 000 000",
+            creatorWebsite: "https://example.com",
+            creatorAddress: "1 Probe Street",
+            creatorCity: "Tunis",
+            creatorStateProvince: "Tunis Governorate",
+            creatorCountry: "Tunisia",
+            creatorPostalCode: "1001",
+            copyrightOwners: ["Probe Creator"],
+            usageTerms: "Editorial use only",
+            webStatement: "https://example.com/rights",
+            city: "La Goulette",
+            stateProvince: "Tunis Governorate",
+            country: "Tunisia",
+            countryCode: "TN",
+            sublocation: "Old Port",
+            worldRegion: "North Africa",
+            intellectualGenre: "News",
+            sceneCodes: ["0101000"],
+            subjectCodes: ["17001000"],
+            personsShown: ["Ada Probe", "Grace Probe"],
+            organisationsShown: ["Probe Org"],
+            modelReleaseStatus: "Model Release on File",
+            propertyReleaseStatus: "No Property Release"
+        )
+    }
+
+    private func assertIPTCFieldsEqual(_ loaded: PhotoMetadata, _ expected: PhotoMetadata, file: StaticString = #filePath, line: UInt = #line) {
+        func eq<T: Equatable>(_ actual: T, _ wanted: T, _ label: String) {
+            XCTAssertEqual(actual, wanted, label, file: file, line: line)
+        }
+        eq(loaded.descriptionWriter, expected.descriptionWriter, "descriptionWriter")
+        eq(loaded.instructions, expected.instructions, "instructions")
+        eq(loaded.creditLine, expected.creditLine, "creditLine")
+        eq(loaded.source, expected.source, "source")
+        eq(loaded.dateCreated, expected.dateCreated, "dateCreated")
+        eq(loaded.jobID, expected.jobID, "jobID")
+        eq(loaded.transmissionReference, expected.transmissionReference, "transmissionReference")
+        eq(loaded.creatorJobTitle, expected.creatorJobTitle, "creatorJobTitle")
+        eq(loaded.creatorEmail, expected.creatorEmail, "creatorEmail")
+        eq(loaded.creatorPhone, expected.creatorPhone, "creatorPhone")
+        eq(loaded.creatorWebsite, expected.creatorWebsite, "creatorWebsite")
+        eq(loaded.creatorAddress, expected.creatorAddress, "creatorAddress")
+        eq(loaded.creatorCity, expected.creatorCity, "creatorCity")
+        eq(loaded.creatorStateProvince, expected.creatorStateProvince, "creatorStateProvince")
+        eq(loaded.creatorCountry, expected.creatorCountry, "creatorCountry")
+        eq(loaded.creatorPostalCode, expected.creatorPostalCode, "creatorPostalCode")
+        eq(loaded.copyrightOwners, expected.copyrightOwners, "copyrightOwners")
+        eq(loaded.usageTerms, expected.usageTerms, "usageTerms")
+        eq(loaded.webStatement, expected.webStatement, "webStatement")
+        eq(loaded.city, expected.city, "city")
+        eq(loaded.stateProvince, expected.stateProvince, "stateProvince")
+        eq(loaded.country, expected.country, "country")
+        eq(loaded.countryCode, expected.countryCode, "countryCode")
+        eq(loaded.sublocation, expected.sublocation, "sublocation")
+        eq(loaded.worldRegion, expected.worldRegion, "worldRegion")
+        eq(loaded.intellectualGenre, expected.intellectualGenre, "intellectualGenre")
+        eq(loaded.sceneCodes, expected.sceneCodes, "sceneCodes")
+        eq(loaded.subjectCodes, expected.subjectCodes, "subjectCodes")
+        eq(loaded.personsShown, expected.personsShown, "personsShown")
+        eq(loaded.organisationsShown, expected.organisationsShown, "organisationsShown")
+        eq(loaded.modelReleaseStatus, expected.modelReleaseStatus, "modelReleaseStatus")
+        eq(loaded.propertyReleaseStatus, expected.propertyReleaseStatus, "propertyReleaseStatus")
+    }
+
+    func testIPTCMetadataSidecarRoundTripPreservesAllFieldsAndUnknowns() throws {
+        let raf = tempRoot.appendingPathComponent("iptc-probe.RAF")
+        try Data("not a real RAF".utf8).write(to: raf)
+        // Pre-seed unknown fields from another tool; DOM surgery must carry them through.
+        let seed = """
+        <?xpacket begin="\u{feff}" id="W5M0MpCehiHzreSzNTczkc9"?>
+        <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:PixelXDimension="4416" xmlns:custom="http://example.com/custom/" custom:KeepMe="yes"/></rdf:RDF></x:xmpmeta>
+        <?xpacket end="w"?>
+        """
+        try Data(seed.utf8).write(to: MetadataService.sidecarURL(for: raf))
+
+        let expected = iptcRichMetadata()
+        _ = try MetadataService.writeSidecar(
+            metadata: expected,
+            for: raf,
+            backupDirectory: tempRoot.appendingPathComponent("backups", isDirectory: true)
+        )
+        let packet = String(decoding: try Data(contentsOf: MetadataService.sidecarURL(for: raf)), as: UTF8.self)
+        XCTAssertTrue(packet.contains("KeepMe"), "unknown fields must survive the write")
+        XCTAssertTrue(packet.contains("PixelXDimension"), "unknown namespaces must survive the write")
+
+        let loaded = MetadataService.loadMetadata(for: raf)
+        assertIPTCFieldsEqual(loaded, expected)
+        XCTAssertEqual(loaded.caption, expected.caption)
+        XCTAssertEqual(loaded.headline, expected.headline)
+        XCTAssertEqual(loaded.creator, expected.creator)
+        XCTAssertEqual(loaded.copyright, expected.copyright)
+        XCTAssertEqual(loaded.rating, 3)
+        XCTAssertEqual(loaded.colourLabel, .green)
+        XCTAssertTrue(loaded.keywords.contains("probe"))
+    }
+
+    func testIPTCMetadataEmbedsInJPEGOriginal() throws {
+        let file = tempRoot.appendingPathComponent("iptc-embed.jpg")
+        try writeJPEG(url: file, width: 96, height: 64)
+        let expected = iptcRichMetadata()
+        _ = try MetadataService.embed(
+            metadata: expected,
+            intoJPEGAt: file,
+            backupDirectory: tempRoot.appendingPathComponent("backups", isDirectory: true)
+        )
+        let loaded = try MetadataService.readEmbeddedMetadata(jpegURL: file)
+        assertIPTCFieldsEqual(loaded, expected)
+        XCTAssertEqual(loaded.caption, expected.caption)
+    }
+
+    func testIPTCBatchPatchAppliesOnlyNonEmptyFieldsAndPersists() async throws {
+        let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog-iptc.sqlite3"))
+        let volumeID = try await store.registerVolume(VolumeCandidate(volumeUUID: "iptc-vol", name: "IptcVol", rootPath: tempRoot.path))
+        let folderID = try await store.folderID(volumeID: volumeID, relativePath: "iptc")
+        let assetID = "iptc-asset"
+        _ = try await store.upsertAsset(AssetRecord(
+            id: assetID, volumeID: volumeID, folderID: folderID,
+            relativePath: "iptc/IPTC.jpg", filename: "IPTC.jpg", fileExtension: "jpg",
+            kind: .jpeg, fileSize: 100, mtimeNS: 1, fingerprintSHA256: "h-iptc"
+        ))
+        try await store.replaceMetadata(assetID: assetID, metadata: PhotoMetadata(caption: "Keep me"), sourceHash: nil)
+
+        var patch = PhotoMetadata()
+        patch.city = "La Goulette"
+        patch.personsShown = ["Ada Probe"]
+        patch.modelReleaseStatus = "Unknown"
+        let queued = try await store.queueBatchMetadata(assetIDs: [assetID], patch: patch)
+        XCTAssertEqual(queued, 1)
+
+        let merged = try await store.metadata(assetID: assetID)
+        XCTAssertEqual(merged?.caption, "Keep me", "empty patch fields must not clobber existing values")
+        XCTAssertEqual(merged?.city, "La Goulette")
+        XCTAssertEqual(merged?.personsShown, ["Ada Probe"])
+        XCTAssertEqual(merged?.modelReleaseStatus, "Unknown")
+
+        let pending = try await store.pendingMetadataWrites()
+        XCTAssertEqual(pending.first?.metadata.city, "La Goulette")
+        XCTAssertEqual(pending.first?.metadata.personsShown, ["Ada Probe"])
+    }
 }

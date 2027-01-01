@@ -75,6 +75,7 @@ CREATE TABLE metadata_cache (                           -- display/index fields 
     gps_lat             REAL,
     gps_lon             REAL,
     source_xmp_hash     TEXT,                           -- hash of metadata as last read (change detection)
+    extended_json       TEXT,                           -- schema v2 (PHOTO 1.3): full PhotoMetadata JSON incl. IPTC fields
     read_at             TEXT NOT NULL
 );
 

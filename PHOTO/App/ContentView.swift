@@ -476,60 +476,132 @@ private extension String {
 }
 
 /// Editable PhotoMetadata fields shared by the inspector and Metadata section.
+///
+/// Organised as collapsible IPTC-flavoured sections (P3, docs/20).
+/// A field whose draft value differs from the loaded baseline shows an
+/// orange dot. Batch application uses patch semantics: only non-empty
+/// draft fields are applied, and the per-photo text fields (caption,
+/// headline, creator, copyright) are never batch-applied.
 private struct MetadataFieldsView: View {
     @ObservedObject var state: AppState
+    @State private var expandedSections: Set<String> = ["description", "culling"]
 
     private var draft: PhotoMetadata { state.metadataDraft }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            captionField("Caption", keyPath: \.caption)
-            captionField("Headline", keyPath: \.headline)
-            captionField("Creator", keyPath: \.creator)
-            captionField("Copyright", keyPath: \.copyright)
+            HStack(spacing: 8) {
+                Button("Expand All") { expandedSections = Self.allSectionIDs }
+                Button("Collapse All") { expandedSections = [] }
+                Spacer()
+                if isModified {
+                    Text("● unsaved changes").font(.caption).foregroundStyle(.orange)
+                }
+            }
+            .controlSize(.small)
 
-            TextField("Keywords (comma separated)", text: Binding(
-                get: { draft.keywords.joined(separator: ", ") },
-                set: { state.metadataDraft.keywords = splitList($0) }
-            ))
-            .textFieldStyle(.roundedBorder)
-
-            TextField("Hierarchical keywords (a|b, a|c)", text: Binding(
-                get: { draft.hierarchicalKeywords.joined(separator: ", ") },
-                set: { state.metadataDraft.hierarchicalKeywords = splitList($0) }
-            ))
-            .textFieldStyle(.roundedBorder)
-
-            Picker("Rating", selection: Binding(
-                get: { draft.rating ?? 0 },
-                set: { state.metadataDraft.rating = $0 == 0 ? nil : $0 }
-            )) {
-                Text("Unrated").tag(0)
-                ForEach(1...5, id: \.self) { Text(starString($0)).tag($0) }
+            section("description", title: "Description") {
+                captionField("Caption", keyPath: \.caption)
+                captionField("Headline", keyPath: \.headline)
+                captionField("Description writer", keyPath: \.descriptionWriter)
+                captionField("Instructions", keyPath: \.instructions)
+                captionField("Date created (ISO 8601)", keyPath: \.dateCreated)
+                listField("Keywords (comma separated)", keyPath: \.keywords)
+                listField("Hierarchical keywords (a|b, a|c)", keyPath: \.hierarchicalKeywords)
             }
 
-            Picker("Flag", selection: Binding<ImageFlag?>(
-                get: { draft.flag },
-                set: { state.metadataDraft.flag = $0 }
-            )) {
-                Text("None").tag(Optional<ImageFlag>.none)
-                Text("Pick (catalog only)").tag(Optional(ImageFlag.pick))
-                Text("Reject").tag(Optional(ImageFlag.reject))
+            section("creator", title: "Creator") {
+                captionField("Creator", keyPath: \.creator)
+                captionField("Job title", keyPath: \.creatorJobTitle)
+                captionField("Credit line", keyPath: \.creditLine)
+                captionField("Source", keyPath: \.source)
+                captionField("Contact email", keyPath: \.creatorEmail)
+                captionField("Contact phone", keyPath: \.creatorPhone)
+                captionField("Contact website", keyPath: \.creatorWebsite)
+                captionField("Contact address", keyPath: \.creatorAddress)
+                captionField("Contact city", keyPath: \.creatorCity)
+                captionField("Contact state/province", keyPath: \.creatorStateProvince)
+                captionField("Contact country", keyPath: \.creatorCountry)
+                captionField("Contact postal code", keyPath: \.creatorPostalCode)
             }
 
-            Picker("Colour label", selection: Binding<ColourLabel?>(
-                get: { draft.colourLabel },
-                set: { state.metadataDraft.colourLabel = $0; state.metadataDraft.externalLabelRaw = nil }
-            )) {
-                Text("None").tag(Optional<ColourLabel>.none)
-                ForEach(ColourLabel.allCases, id: \.self) { label in
-                    Text(label.defaultDisplayName).tag(Optional(label))
+            section("rights", title: "Rights & usage") {
+                captionField("Copyright", keyPath: \.copyright)
+                listField("Copyright owners (comma separated)", keyPath: \.copyrightOwners)
+                captionField("Usage terms", keyPath: \.usageTerms)
+                captionField("Web statement", keyPath: \.webStatement)
+                releasePicker("Model release status", keyPath: \.modelReleaseStatus, choices: Self.modelReleaseChoices)
+                releasePicker("Property release status", keyPath: \.propertyReleaseStatus, choices: Self.propertyReleaseChoices)
+                captionField("Job ID", keyPath: \.jobID)
+                captionField("Transmission reference", keyPath: \.transmissionReference)
+            }
+
+            section("location", title: "Location") {
+                captionField("City", keyPath: \.city)
+                captionField("State / province", keyPath: \.stateProvince)
+                captionField("Country", keyPath: \.country)
+                captionField("Country code (ISO)", keyPath: \.countryCode)
+                captionField("Sublocation", keyPath: \.sublocation)
+                captionField("World region", keyPath: \.worldRegion)
+                HStack(spacing: 8) {
+                    TextField("GPS latitude", text: Binding(
+                        get: { draft.gpsLatitude.map { String($0) } ?? "" },
+                        set: { state.metadataDraft.gpsLatitude = Double($0) }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                    TextField("GPS longitude", text: Binding(
+                        get: { draft.gpsLongitude.map { String($0) } ?? "" },
+                        set: { state.metadataDraft.gpsLongitude = Double($0) }
+                    ))
+                    .textFieldStyle(.roundedBorder)
+                }
+            }
+
+            section("genre", title: "Genre, people & subjects") {
+                captionField("Intellectual genre", keyPath: \.intellectualGenre)
+                listField("Scene codes (comma separated)", keyPath: \.sceneCodes)
+                listField("Subject codes (comma separated)", keyPath: \.subjectCodes)
+                listField("People in image (comma separated)", keyPath: \.personsShown)
+                listField("Organisations in image (comma separated)", keyPath: \.organisationsShown)
+            }
+
+            section("culling", title: "Rating, flag & label") {
+                Picker("Rating", selection: Binding(
+                    get: { draft.rating ?? 0 },
+                    set: { state.metadataDraft.rating = $0 == 0 ? nil : $0 }
+                )) {
+                    Text("Unrated").tag(0)
+                    ForEach(1...5, id: \.self) { Text(starString($0)).tag($0) }
+                }
+
+                Picker("Flag", selection: Binding<ImageFlag?>(
+                    get: { draft.flag },
+                    set: { state.metadataDraft.flag = $0 }
+                )) {
+                    Text("None").tag(Optional<ImageFlag>.none)
+                    Text("Pick (catalog only)").tag(Optional(ImageFlag.pick))
+                    Text("Reject").tag(Optional(ImageFlag.reject))
+                }
+
+                Picker("Colour label", selection: Binding<ColourLabel?>(
+                    get: { draft.colourLabel },
+                    set: { state.metadataDraft.colourLabel = $0; state.metadataDraft.externalLabelRaw = nil }
+                )) {
+                    Text("None").tag(Optional<ColourLabel>.none)
+                    ForEach(ColourLabel.allCases, id: \.self) { label in
+                        Text(label.defaultDisplayName).tag(Optional(label))
+                    }
+                }
+
+                if draft.colourLabel == nil, let raw = draft.externalLabelRaw {
+                    captionField("External label (preserved verbatim)", keyPath: \.externalLabelRaw)
+                        .help("Unknown label '\(raw)' from another tool; saved back unchanged unless you pick a label above.")
                 }
             }
 
             Divider()
             Text("Batch (\(state.selectionIDs.count) selected)").font(.headline)
-            Text("Applies to every photo in the batch. Offline volumes are queued in the catalog and written on reconnect — nothing is lost.")
+            Text("Applies to every photo in the batch. Offline volumes are queued in the catalog and written on reconnect — nothing is lost. Empty draft fields are skipped, and per-photo text (caption, headline, creator, copyright) is not batch-applied.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: 8) {
@@ -538,28 +610,48 @@ private struct MetadataFieldsView: View {
                 Button("Reject All") { state.applyBatchMetadata(PhotoMetadata(flag: .reject)) }
                 Button("Unrate All") { state.applyBatchMetadata(PhotoMetadata(rating: 0)) }
             }
-            Button("Apply Draft Rating/Flag/Label to Batch") {
-                state.applyBatchMetadata(PhotoMetadata(keywords: draft.keywords, rating: draft.rating, flag: draft.flag, colourLabel: draft.colourLabel))
+            Button("Apply Draft Fields to Batch") {
+                state.applyBatchMetadata(PhotoMetadata(
+                    keywords: draft.keywords,
+                    hierarchicalKeywords: draft.hierarchicalKeywords,
+                    rating: draft.rating,
+                    flag: draft.flag,
+                    colourLabel: draft.colourLabel,
+                    descriptionWriter: draft.descriptionWriter,
+                    instructions: draft.instructions,
+                    creditLine: draft.creditLine,
+                    source: draft.source,
+                    dateCreated: draft.dateCreated,
+                    jobID: draft.jobID,
+                    transmissionReference: draft.transmissionReference,
+                    creatorJobTitle: draft.creatorJobTitle,
+                    creatorEmail: draft.creatorEmail,
+                    creatorPhone: draft.creatorPhone,
+                    creatorWebsite: draft.creatorWebsite,
+                    creatorAddress: draft.creatorAddress,
+                    creatorCity: draft.creatorCity,
+                    creatorStateProvince: draft.creatorStateProvince,
+                    creatorCountry: draft.creatorCountry,
+                    creatorPostalCode: draft.creatorPostalCode,
+                    copyrightOwners: draft.copyrightOwners,
+                    usageTerms: draft.usageTerms,
+                    webStatement: draft.webStatement,
+                    city: draft.city,
+                    stateProvince: draft.stateProvince,
+                    country: draft.country,
+                    countryCode: draft.countryCode,
+                    sublocation: draft.sublocation,
+                    worldRegion: draft.worldRegion,
+                    intellectualGenre: draft.intellectualGenre,
+                    sceneCodes: draft.sceneCodes,
+                    subjectCodes: draft.subjectCodes,
+                    personsShown: draft.personsShown,
+                    organisationsShown: draft.organisationsShown,
+                    modelReleaseStatus: draft.modelReleaseStatus,
+                    propertyReleaseStatus: draft.propertyReleaseStatus
+                ))
             }
             .disabled(state.selectionIDs.isEmpty)
-
-            if draft.colourLabel == nil, let raw = draft.externalLabelRaw {
-                captionField("External label (preserved verbatim)", keyPath: \.externalLabelRaw)
-                    .help("Unknown label '\(raw)' from another tool; saved back unchanged unless you pick a label above.")
-            }
-
-            HStack(spacing: 8) {
-                TextField("GPS latitude", text: Binding(
-                    get: { draft.gpsLatitude.map { String($0) } ?? "" },
-                    set: { state.metadataDraft.gpsLatitude = Double($0) }
-                ))
-                .textFieldStyle(.roundedBorder)
-                TextField("GPS longitude", text: Binding(
-                    get: { draft.gpsLongitude.map { String($0) } ?? "" },
-                    set: { state.metadataDraft.gpsLongitude = Double($0) }
-                ))
-                .textFieldStyle(.roundedBorder)
-            }
 
             Button("Save Metadata to Original") {
                 state.saveMetadataToOriginal()
@@ -569,12 +661,79 @@ private struct MetadataFieldsView: View {
         }
     }
 
+    private var isModified: Bool {
+        state.metadataDraft != state.metadataBaseline
+    }
+
+    private static let allSectionIDs: Set<String> = ["description", "creator", "rights", "location", "genre", "culling"]
+    private static let modelReleaseChoices = ["Not Applicable", "Unknown", "No Model Release", "Limited or Restricted Release", "Model Release on File"]
+    private static let propertyReleaseChoices = ["Not Applicable", "Unknown", "No Property Release", "Limited or Restricted Release", "Property Release on File"]
+
+    private func section<Content: View>(_ id: String, title: String, @ViewBuilder content: @escaping () -> Content) -> some View {
+        DisclosureGroup(isExpanded: sectionBinding(id)) {
+            VStack(alignment: .leading, spacing: 8) {
+                content()
+            }
+            .padding(.top, 4)
+        } label: {
+            Text(title).font(.headline)
+        }
+    }
+
+    private func sectionBinding(_ id: String) -> Binding<Bool> {
+        Binding(
+            get: { expandedSections.contains(id) },
+            set: { isExpanded in
+                if isExpanded {
+                    expandedSections.insert(id)
+                } else {
+                    expandedSections.remove(id)
+                }
+            }
+        )
+    }
+
+    private func modifiedDot(_ isModified: Bool) -> some View {
+        Circle()
+            .fill(Color.orange)
+            .frame(width: 7, height: 7)
+            .opacity(isModified ? 1 : 0)
+            .help("Modified — not yet saved to the original")
+    }
+
     private func captionField(_ title: String, keyPath: WritableKeyPath<PhotoMetadata, String?>) -> some View {
-        TextField(title, text: optionalTextBinding(
-            get: { state.metadataDraft[keyPath: keyPath] },
-            set: { state.metadataDraft[keyPath: keyPath] = $0 }
-        ))
-        .textFieldStyle(.roundedBorder)
+        HStack(spacing: 6) {
+            modifiedDot(state.metadataDraft[keyPath: keyPath] != state.metadataBaseline[keyPath: keyPath])
+            TextField(title, text: optionalTextBinding(
+                get: { state.metadataDraft[keyPath: keyPath] },
+                set: { state.metadataDraft[keyPath: keyPath] = $0 }
+            ))
+            .textFieldStyle(.roundedBorder)
+        }
+    }
+
+    private func listField(_ title: String, keyPath: WritableKeyPath<PhotoMetadata, [String]>) -> some View {
+        HStack(spacing: 6) {
+            modifiedDot(state.metadataDraft[keyPath: keyPath] != state.metadataBaseline[keyPath: keyPath])
+            TextField(title, text: Binding(
+                get: { state.metadataDraft[keyPath: keyPath].joined(separator: ", ") },
+                set: { state.metadataDraft[keyPath: keyPath] = splitList($0) }
+            ))
+            .textFieldStyle(.roundedBorder)
+        }
+    }
+
+    private func releasePicker(_ title: String, keyPath: WritableKeyPath<PhotoMetadata, String?>, choices: [String]) -> some View {
+        HStack(spacing: 6) {
+            modifiedDot(state.metadataDraft[keyPath: keyPath] != state.metadataBaseline[keyPath: keyPath])
+            Picker(title, selection: Binding(
+                get: { state.metadataDraft[keyPath: keyPath] },
+                set: { state.metadataDraft[keyPath: keyPath] = $0 }
+            )) {
+                Text("Not specified").tag(Optional<String>.none)
+                ForEach(choices, id: \.self) { Text($0).tag(Optional($0)) }
+            }
+        }
     }
 
     private func splitList(_ text: String) -> [String] {
@@ -583,6 +742,7 @@ private struct MetadataFieldsView: View {
             .filter { !$0.isEmpty }
     }
 }
+
 
 // MARK: - Ingest
 
@@ -774,19 +934,28 @@ private struct RefineSectionView: View {
                     Button("+") { state.zoomRefine(by: 1.25) }
                     Button("Fit") { state.resetRefineZoom() }
                 }
-                if let data = state.refineImageData, let image = NSImage(data: data) {
-                    Image(nsImage: image)
+                if let cgImage = state.refineCGImage {
+                    Image(nsImage: NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)))
                         .resizable()
                         .scaledToFit()
                         .scaleEffect(state.refineZoomScale)
                         .cornerRadius(8)
+                        .overlay(alignment: .topTrailing) {
+                            if state.isRefineRendering {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .padding(6)
+                            }
+                        }
                 } else if let asset = state.selectedAsset, let thumb = state.largePreview(for: asset, maxPixelSize: 1600) {
                     Image(nsImage: thumb)
                         .resizable()
                         .scaledToFit()
                         .scaleEffect(state.refineZoomScale)
                         .cornerRadius(8)
-                    Text("Embedded preview shown. Rendering uses the full RAW decode (Apple CIRAWFilter) — that decode happens only here, never while browsing.")
+                    Text(state.isRefineRendering
+                        ? "Rendering the full decode…"
+                        : "Embedded preview shown while the full decode prepares. That decode happens only here, never while browsing.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
@@ -804,32 +973,57 @@ private struct RefineSectionView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Adjustments").font(.headline)
-                    slider("Exposure", value: \.exposure, range: -3...3, step: 0.05, format: "%.2f EV")
+                    Text("Changes render live on the decoded image. Save (⌘S) persists them to the catalog; export applies the identical pipeline. Originals are never modified.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    sectionTitle("White Balance")
                     slider("Temperature", value: \.temperature, range: 2000...12000, step: 50, format: "%.0f K")
                     slider("Tint", value: \.tint, range: -100...100, step: 1, format: "%.0f")
-                    slider("Brightness", value: \.brightness, range: -0.5...0.5, step: 0.01, format: "%.2f")
+
+                    sectionTitle("Light")
+                    slider("Exposure", value: \.exposure, range: -3...3, step: 0.05, format: "%.2f EV")
                     slider("Contrast", value: \.contrast, range: 0.25...2, step: 0.01, format: "%.2f")
+                    slider("Highlights", value: \.highlights, range: -1...1, step: 0.01, format: "%.2f")
+                    slider("Shadows", value: \.shadows, range: -1...1, step: 0.01, format: "%.2f")
+                    slider("Whites", value: \.whites, range: -1...1, step: 0.01, format: "%.2f")
+                    slider("Blacks", value: \.blacks, range: -1...1, step: 0.01, format: "%.2f")
+
+                    sectionTitle("Colour")
                     slider("Saturation", value: \.saturation, range: 0...2, step: 0.01, format: "%.2f")
+
+                    sectionTitle("Detail")
                     slider("Sharpness", value: \.sharpness, range: 0...1, step: 0.01, format: "%.2f")
                     slider("Luminance noise reduction", value: \.luminanceNoiseReduction, range: 0...1, step: 0.01, format: "%.2f")
                     slider("Colour noise reduction", value: \.colorNoiseReduction, range: 0...1, step: 0.01, format: "%.2f")
 
+                    sectionTitle("Geometry")
+                    slider("Straighten", value: \.straightenDegrees, range: -15...15, step: 0.1, format: "%.1f°")
+                    boundSlider("Crop width", value: cropWidthBinding, range: 0.05...1, step: 0.01, format: "%.0f%%")
+                    boundSlider("Crop height", value: cropHeightBinding, range: 0.05...1, step: 0.01, format: "%.0f%%")
+                        .disabled(state.adjustmentsDraft.cropLockAspect)
+                    slider("Crop centre X", value: \.cropCenterX, range: 0...1, step: 0.01, format: "%.2f")
+                    slider("Crop centre Y", value: \.cropCenterY, range: 0...1, step: 0.01, format: "%.2f")
+                    Toggle("Lock crop to camera aspect", isOn: cropLockBinding)
+                        .help("Keeps the crop at the original frame aspect ratio. Unlock to crop width and height independently.")
+
                     HStack(spacing: 10) {
-                        Button("Render Preview") { state.renderRefine() }
+                        Button("Save Adjustments") { state.saveAdjustments() }
                             .buttonStyle(.borderedProminent)
                             .disabled(state.selectedAsset == nil)
-                        Button("Save Adjustments") { state.saveAdjustments() }
-                            .disabled(state.selectedAsset == nil)
-                        Button("Reset") { state.adjustmentsDraft = Adjustments() }
+                        Button("Reset") {
+                            state.adjustmentsDraft = Adjustments()
+                            state.scheduleRefineRender()
+                        }
+                        .disabled(state.selectedAsset == nil)
                     }
-                    Text("Adjustments are stored in the catalog with the asset and applied again at render and export time. Originals are never modified by Refine.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
                 .padding(16)
             }
             .frame(minWidth: 280, idealWidth: 320)
         }
+        .onAppear { state.scheduleRefineRender() }
+        .onChange(of: state.adjustmentsDraft) { _, _ in state.scheduleRefineRender() }
     }
 
     private func slider(
@@ -856,6 +1050,77 @@ private struct RefineSectionView: View {
                 step: step
             )
         }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.headline)
+            .padding(.top, 6)
+    }
+
+    private func boundSlider(
+        _ title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double,
+        format: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title).font(.callout)
+                Spacer()
+                Text(String(format: format, value.wrappedValue * 100))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range, step: step)
+        }
+    }
+
+    /// Crop width editing. With the aspect lock on, height follows
+    /// from the width and the current frame aspect; rendering enforces
+    /// the same lock against the true frame, so the stored values and
+    /// the effective values cannot diverge silently.
+    private var cropWidthBinding: Binding<Double> {
+        Binding(
+            get: { state.adjustmentsDraft.cropWidth },
+            set: { newValue in
+                state.adjustmentsDraft.cropWidth = newValue
+                if state.adjustmentsDraft.cropLockAspect {
+                    state.adjustmentsDraft.cropHeight = Self.clampedCrop(newValue / state.refineFrameAspect)
+                }
+            }
+        )
+    }
+
+    private var cropHeightBinding: Binding<Double> {
+        Binding(
+            get: { state.adjustmentsDraft.cropHeight },
+            set: { newValue in
+                state.adjustmentsDraft.cropHeight = newValue
+                if state.adjustmentsDraft.cropLockAspect {
+                    state.adjustmentsDraft.cropWidth = Self.clampedCrop(newValue * state.refineFrameAspect)
+                }
+            }
+        )
+    }
+
+    private var cropLockBinding: Binding<Bool> {
+        Binding(
+            get: { state.adjustmentsDraft.cropLockAspect },
+            set: { newValue in
+                state.adjustmentsDraft.cropLockAspect = newValue
+                if newValue {
+                    state.adjustmentsDraft.cropHeight = Self.clampedCrop(
+                        state.adjustmentsDraft.cropWidth / state.refineFrameAspect
+                    )
+                }
+            }
+        )
+    }
+
+    private static func clampedCrop(_ value: Double) -> Double {
+        min(1, max(0.05, value))
     }
 }
 
