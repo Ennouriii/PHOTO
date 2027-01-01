@@ -1,0 +1,63 @@
+name: PHOTO Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: photo-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, package and publish release
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Rust unit tests
+        run: cargo test --manifest-path Rust/photocore/Cargo.toml
+
+      - name: Compile app and tests
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project PHOTO.xcodeproj \
+            -scheme PHOTO \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build/dd 2>&1 | tee build-compile.txt
+
+      - name: Unit tests
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
+            -project PHOTO.xcodeproj \
+            -scheme PHOTO \
+            -destination 'platform=macOS,arch=arm64' \
+            -derivedDataPath build/dd \
+            -parallel-testing-enabled NO 2>&1 | tee build-tests.txt
+
+      - name: Package DMG
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          export VERSION
+          chmod +x scripts/package-dmg.sh
+          scripts/package-dmg.sh
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          DMG=$(ls build/package/PHOTO-*-arm64.dmg | head -n 1)
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "PHOTO ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            --verify-tag \
+            "$DMG"
