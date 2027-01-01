@@ -159,3 +159,24 @@ jobs:
             -f 'output[title]=PHOTO M1 diagnostics' \
             -f "output[summary]=$BODY" \
             >/dev/null 2>&1 || echo "warning: could not publish diagnostics check run"
+      - name: Benchmark report
+        if: always()
+        run: |
+          if [[ -f "$RUNNER_TEMP/photo-benchmarks.txt" ]]; then
+            {
+              echo "### Benchmarks"
+              echo ""
+              echo '```text'
+              cat "$RUNNER_TEMP/photo-benchmarks.txt"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: LibRaw availability probe (informational)
+        if: always()
+        run: |
+          {
+            echo "### LibRaw probe"
+            echo ""
+            if command -v libraw >/dev/null 2>&1; then echo "libraw CLI present"; else echo "libraw CLI not installed (expected — Apple RAW engine is the v1.x path; see docs/15-libraw-evaluation.md)"; fi
+            brew list --versions libraw 2>/dev/null || echo "libraw not installed via Homebrew"
+          } >> "$GITHUB_STEP_SUMMARY" || true

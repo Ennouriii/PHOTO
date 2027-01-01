@@ -389,6 +389,7 @@
 					"$(SRCROOT)/Rust/photocore/target/release",
 				);
 				MARKETING_VERSION = 1.0.0;
+				ENABLE_HARDENED_RUNTIME = YES;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lphotocore",
@@ -426,6 +427,7 @@
 					"$(SRCROOT)/Rust/photocore/target/release",
 				);
 				MARKETING_VERSION = 1.0.0;
+				ENABLE_HARDENED_RUNTIME = YES;
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lphotocore",
@@ -454,6 +456,7 @@
 					"@loader_path/../Frameworks",
 				);
 				MARKETING_VERSION = 1.0.0;
+				ENABLE_HARDENED_RUNTIME = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ennouriii.PHOTO.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 6.0;
@@ -476,6 +479,7 @@
 					"@loader_path/../Frameworks",
 				);
 				MARKETING_VERSION = 1.0.0;
+				ENABLE_HARDENED_RUNTIME = YES;
 				PRODUCT_BUNDLE_IDENTIFIER = com.ennouriii.PHOTO.tests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 6.0;

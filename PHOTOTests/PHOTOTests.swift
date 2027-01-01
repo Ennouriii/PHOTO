@@ -1026,4 +1026,72 @@ final class PHOTOTests: XCTestCase {
         }
         return Data()
     }
+
+    // MARK: - Benchmarks (v1.1 §7)
+
+    func testBenchmarkIngestThumbnailsReopenExport() async throws {
+        let benchRoot = tempRoot.appendingPathComponent("bench", isDirectory: true)
+        let folder = benchRoot.appendingPathComponent("photos", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let count = 240
+        for index in 0..<count {
+            try writeJPEG(url: folder.appendingPathComponent(String(format: "DSC%04d.jpg", index)), width: 320, height: 240)
+        }
+
+        let dbURL = benchRoot.appendingPathComponent("bench.sqlite3")
+        let store = try CatalogStore(url: dbURL)
+        let ingestStart = Date()
+        let summary = try await IngestService.scan(folderURL: folder, volumeRootOverride: benchRoot, store: store)
+        let ingestSeconds = Date().timeIntervalSince(ingestStart)
+        XCTAssertEqual(summary.filesIndexed, count)
+
+        let assets = try await store.assets()
+        XCTAssertEqual(assets.count, count)
+        let cache = PreviewCache(directory: benchRoot.appendingPathComponent("bench-cache", isDirectory: true), maxBytes: 64 * 1024 * 1024)
+        let thumbStart = Date()
+        var thumbs = 0
+        for asset in assets {
+            let url = benchRoot.appendingPathComponent(asset.relativePath)
+            if cache.image(for: asset, sourceURL: url, maxPixelSize: 320) != nil { thumbs += 1 }
+        }
+        let thumbSeconds = Date().timeIntervalSince(thumbStart)
+        XCTAssertEqual(thumbs, count)
+
+        await store.close()
+        let reopenStart = Date()
+        let reopened = try CatalogStore(url: dbURL)
+        let reopenedAssets = try await reopened.assets()
+        let reopenSeconds = Date().timeIntervalSince(reopenStart)
+        XCTAssertEqual(reopenedAssets.count, count)
+        await reopened.close()
+
+        let items = assets.prefix(24).map { asset in
+            ExportJobItem(asset: asset, sourceURL: benchRoot.appendingPathComponent(asset.relativePath), available: true, metadata: PhotoMetadata(), adjustments: Adjustments(), existingXMPPacket: nil)
+        }
+        let preset = ExportPreset(id: "bench", name: "Bench", maxBytes: 1_000_000, maxDimension: 320)
+        let exportStart = Date()
+        let report = ExportService.export(items: Array(items), destination: benchRoot.appendingPathComponent("out", isDirectory: true), preset: preset)
+        let exportSeconds = Date().timeIntervalSince(exportStart)
+        XCTAssertEqual(report.exportedCount, 24)
+
+        let lines = [
+            "PHOTO benchmarks (CI, macos-15 arm64)",
+            "files: \(count) synthetic 320x240 JPEGs indexed in place",
+            String(format: "ingest scan + SHA-256: %.2fs (%.0f files/s)", ingestSeconds, Double(count) / max(ingestSeconds, 0.001)),
+            String(format: "thumbnail burst 320px via PreviewCache: %.2fs", thumbSeconds),
+            String(format: "catalog close + reopen + list \(count): %.2fs", reopenSeconds),
+            String(format: "export 24 verified JPEGs (max 1 MB): %.2fs", exportSeconds),
+        ]
+        let text = lines.joined(separator: "\n")
+        print(text)
+        if let runnerTemp = ProcessInfo.processInfo.environment["RUNNER_TEMP"] {
+            try? text.write(toFile: (runnerTemp as NSString).appendingPathComponent("photo-benchmarks.txt"), atomically: true, encoding: .utf8)
+        }
+        // Generous regression budgets for shared CI runners. Tighten once
+        // a local Apple Silicon baseline exists (docs/14-v11-benchmarks.md).
+        XCTAssertLessThan(ingestSeconds, 60, "ingest budget exceeded")
+        XCTAssertLessThan(thumbSeconds, 60, "thumbnail budget exceeded")
+        XCTAssertLessThan(reopenSeconds, 30, "reopen budget exceeded")
+        XCTAssertLessThan(exportSeconds, 60, "export budget exceeded")
+    }
 }
