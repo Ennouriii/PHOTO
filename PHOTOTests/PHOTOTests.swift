@@ -434,7 +434,8 @@ final class PHOTOTests: XCTestCase {
         )
         XCTAssertEqual(drained.written, 1)
         XCTAssertEqual(drained.remaining, 0)
-        XCTAssertTrue(try await store.pendingMetadataWrites().isEmpty)
+        let drainedPending = try await store.pendingMetadataWrites()
+        XCTAssertTrue(drainedPending.isEmpty)
     }
 
     // MARK: - Export presets/templates/cancellation (v1.1 §6)
