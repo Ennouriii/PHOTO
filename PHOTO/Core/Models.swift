@@ -438,3 +438,21 @@ public enum WorkflowSection: String, CaseIterable, Identifiable, Sendable {
         }
     }
 }
+
+/// Screenshot-tour / automation support: maps a plain name ("browse",
+/// "refine", ...) from the PHOTO_INITIAL_SECTION environment variable to
+/// a section. Returns nil for unknown names so callers keep their default.
+extension WorkflowSection {
+    public static func fromCommandLineName(_ name: String?) -> WorkflowSection? {
+        switch name?.lowercased() {
+        case "ingest": return .ingest
+        case "browse": return .browse
+        case "cull": return .cull
+        case "refine": return .refine
+        case "metadata": return .metadata
+        case "export": return .export
+        case "settings": return .settings
+        default: return nil
+        }
+    }
+}

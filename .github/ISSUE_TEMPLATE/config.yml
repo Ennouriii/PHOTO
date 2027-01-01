@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://github.com/Ennouriii/PHOTO/tree/main/docs
+    about: Architecture, risk register, schema and milestone history
+  - name: Releases
+    url: https://github.com/Ennouriii/PHOTO/releases
+    about: Download the latest DMG or read release notes
+  - name: Benchmarks & status
+    url: https://github.com/Ennouriii/PHOTO/blob/main/docs/17-v11-status.md
+    about: What shipped in each version, with CI evidence

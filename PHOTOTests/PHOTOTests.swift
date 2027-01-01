@@ -1095,4 +1095,15 @@ final class PHOTOTests: XCTestCase {
         XCTAssertLessThan(reopenSeconds, 30, "reopen budget exceeded")
         XCTAssertLessThan(exportSeconds, 60, "export budget exceeded")
     }
+
+    // MARK: - Screenshot tour support
+
+    func testScreenshotSectionNameMapping() {
+        XCTAssertEqual(WorkflowSection.fromCommandLineName("browse"), .browse)
+        XCTAssertEqual(WorkflowSection.fromCommandLineName("REFINE"), .refine)
+        XCTAssertEqual(WorkflowSection.fromCommandLineName("export"), .export)
+        XCTAssertEqual(WorkflowSection.fromCommandLineName("settings"), .settings)
+        XCTAssertNil(WorkflowSection.fromCommandLineName("nope"))
+        XCTAssertNil(WorkflowSection.fromCommandLineName(nil))
+    }
 }

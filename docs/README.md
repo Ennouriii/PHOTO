@@ -1,8 +1,9 @@
 # PHOTO — Architecture Documentation (Pre-Implementation)
 
-**Status:** Approved by the project owner on 2027-01-01. M1 scaffold has been
-implemented and verified in CI; see [11-m1-status.md](11-m1-status.md). Feature
-implementation beyond the M1 skeleton has not begun.
+**Status:** Approved by the project owner on 2027-01-01. v1.0.0 shipped the same
+day ([12-v1-status.md](12-v1-status.md)); v1.1.0 followed with the preview cache,
+volume auto-recognition, batch culling, delivery exports and CI benchmarks
+([13-v11-plan.md](13-v11-plan.md), [17-v11-status.md](17-v11-status.md)).
 **Date:** 2027-01-01
 **Repository:** `Ennouriii/PHOTO` (source of truth)
 
@@ -25,6 +26,13 @@ to approve.
 | [09-camera-support-and-test-fixtures.md](09-camera-support-and-test-fixtures.md) | Settings → Camera Support; fixture separation & manifest | Approve resource-pack policy |
 | [10-first-prototype-milestones-and-tests.md](10-first-prototype-milestones-and-tests.md) | First vertical slice; M1–M6 measurable acceptance criteria | Approve prototype scope |
 | [11-m1-status.md](11-m1-status.md) | M1 implementation evidence and remaining limitations | Record completion |
+| [12-v1-status.md](12-v1-status.md) | v1.0.0 evidence: CI runs, test counts, honest limitations | Record completion |
+| [13-v11-plan.md](13-v11-plan.md) | v1.1 plan (V11-M1…M7) with acceptance criteria and execution status | Record completion |
+| [14-v11-benchmarks.md](14-v11-benchmarks.md) | CI performance budgets and measured figures | Record results |
+| [15-libraw-evaluation.md](15-libraw-evaluation.md) | LibRaw vs Apple RAW engine: licensing, RAF coverage, parity gate | Approve defer decision |
+| [16-distribution.md](16-distribution.md) | Hardened runtime, Developer ID + notarization runbook | Record plan |
+| [17-v11-status.md](17-v11-status.md) | v1.1 evidence mapped to the original directive (§§1–10) | Record completion |
+| [index.html](index.html) | GitHub Pages landing page (this folder is the Pages source) | — |
 
 ## Non-negotiable principles (in priority order)
 

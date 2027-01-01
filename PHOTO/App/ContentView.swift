@@ -2,7 +2,9 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject private var state: AppState
-    @State private var section: WorkflowSection? = .browse
+    @State private var section: WorkflowSection? = WorkflowSection.fromCommandLineName(
+        ProcessInfo.processInfo.environment["PHOTO_INITIAL_SECTION"]
+    ) ?? .browse
     @State private var searchText = ""
 
     private var filteredAssets: [AssetRecord] {
