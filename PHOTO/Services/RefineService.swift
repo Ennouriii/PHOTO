@@ -50,7 +50,7 @@ public enum RefineService {
     private static func oriented(_ image: CIImage, url: URL) -> CIImage {
         let orientation = BrowsePipeline.readImageMetadata(url: url).orientation ?? 1
         guard (1...8).contains(orientation) else { return image }
-        return image.oriented(forExifOrientation: orientation)
+        return image.oriented(forExifOrientation: Int32(orientation))
     }
 
     private static func rawImage(url: URL, adjustments: Adjustments) -> CIImage? {
