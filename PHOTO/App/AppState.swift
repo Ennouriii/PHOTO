@@ -65,13 +65,15 @@ final class AppState: ObservableObject {
             fatalError("PHOTO could not open a catalog database")
         }
         let defaults = UserDefaults.standard
-        cacheDirectoryPath = defaults.string(forKey: "previewCacheDirectory")
+        let resolvedCacheDirectory = defaults.string(forKey: "previewCacheDirectory")
             ?? applicationSupport.appendingPathComponent("preview-cache", isDirectory: true).path
+        cacheDirectoryPath = resolvedCacheDirectory
         let storedLimit = defaults.double(forKey: "previewCacheLimitMB")
-        cacheLimitMB = storedLimit > 0 ? storedLimit : 2048
+        let resolvedCacheLimit = storedLimit > 0 ? storedLimit : 2048
+        cacheLimitMB = resolvedCacheLimit
         previewCache = Self.makePreviewCache(
-            directory: URL(fileURLWithPath: cacheDirectoryPath),
-            limitMB: cacheLimitMB,
+            directory: URL(fileURLWithPath: resolvedCacheDirectory),
+            limitMB: resolvedCacheLimit,
             store: store
         )
         refreshCacheSize()

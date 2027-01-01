@@ -221,6 +221,118 @@ final class PHOTOTests: XCTestCase {
         XCTAssertEqual(cleared, 1)
     }
 
+    // MARK: - Metadata round-trips (v1.1 §3)
+
+    func testMetadataRoundTripJPEGPreservesIPTCGPSAndUnknownXMP() throws {
+        let file = tempRoot.appendingPathComponent("roundtrip.jpg")
+        try writeJPEG(url: file, width: 64, height: 48, make: "FUJIFILM", model: "X-H2S",
+                      date: "2026:01:02 03:04:05", gps: (latitude: 36.8065, longitude: 10.1815))
+        var data = try Data(contentsOf: file)
+        data = spliced(segment: iptcAPP13Segment(), into: data)
+        let packet = Data("""
+        <x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:acme="http://example.com/acme/"><rdf:Description rdf:about="" acme:Custom="keep-me-intact"><acme:Note>untouched</acme:Note></rdf:Description></rdf:RDF></x:xmpmeta>
+        """.utf8)
+        data = try MetadataService.replacingXMP(inJPEGData: data, packet: packet)
+        try data.write(to: file)
+        let originalBytes = try Data(contentsOf: file)
+
+        let before = BrowsePipeline.readImageMetadata(url: file)
+        XCTAssertEqual(before.make, "FUJIFILM")
+        XCTAssertEqual(before.gpsLatitude ?? 0, 36.8065, accuracy: 0.001)
+        XCTAssertEqual(before.gpsLongitude ?? 0, 10.1815, accuracy: 0.001)
+
+        _ = try MetadataService.embed(
+            metadata: PhotoMetadata(caption: "Edited caption only.", rating: 2),
+            intoJPEGAt: file,
+            backupDirectory: tempRoot.appendingPathComponent("backups-rt")
+        )
+
+        let afterBytes = try Data(contentsOf: file)
+        // The IPTC APP13 segment survives the XMP rewrite byte-for-byte.
+        XCTAssertNotNil(afterBytes.range(of: iptcAPP13Segment()))
+        let after = BrowsePipeline.readImageMetadata(url: file)
+        XCTAssertEqual(after.make, "FUJIFILM")
+        XCTAssertEqual(after.model, "X-H2S")
+        XCTAssertEqual(after.gpsLatitude ?? 0, 36.8065, accuracy: 0.001)
+        XCTAssertEqual(after.gpsLongitude ?? 0, 10.1815, accuracy: 0.001)
+        XCTAssertEqual(scanBytes(of: afterBytes), scanBytes(of: originalBytes))
+
+        let xmp = try MetadataService.readEmbeddedMetadata(jpegURL: file)
+        XCTAssertEqual(xmp.caption, "Edited caption only.")
+        XCTAssertEqual(xmp.rating, 2)
+        let xmpText = String(decoding: afterBytes, as: UTF8.self)
+        XCTAssertTrue(xmpText.contains("keep-me-intact"))
+        XCTAssertTrue(xmpText.contains("untouched"))
+    }
+
+    func testMetadataRoundTripSidecarPreservesAllFields() throws {
+        let file = tempRoot.appendingPathComponent("RT0001.RAF")
+        try Data("fake-raf".utf8).write(to: file)
+        let sidecar = MetadataService.sidecarURL(for: file)
+        let initial = """
+        <?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9"?>
+        <x:xmpmeta xmlns:x="adobe:ns:meta/">
+          <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:aux="http://ns.adobe.com/exif/1.0/aux/" xmlns:acme="http://example.com/acme/">
+            <rdf:Description rdf:about="" xmp:Rating="3" xmp:Label="Blue" photoshop:Headline="Original headline" aux:Lens="XF 50mm f/2" acme:Custom="keep-me">
+              <dc:description><rdf:Alt><rdf:li xml:lang="x-default">Original caption.</rdf:li></rdf:Alt></dc:description>
+              <dc:creator><rdf:Seq><rdf:li>A. Photographer</rdf:Seq></dc:creator>
+              <dc:rights><rdf:Alt><rdf:li xml:lang="x-default">(c) Tester</rdf:li></rdf:Alt></dc:rights>
+              <dc:subject><rdf:Bag><rdf:li>Tunis</rdf:li><rdf:li>street</rdf:li></rdf:Bag></dc:subject>
+              <acme:Note>do-not-touch</acme:Note>
+            </rdf:Description>
+          </rdf:RDF>
+        </x:xmpmeta>
+        <?xpacket end="w"?>
+        """
+        try Data(initial.utf8).write(to: sidecar)
+
+        var metadata = MetadataService.loadMetadata(for: file)
+        XCTAssertEqual(metadata.caption, "Original caption.")
+        XCTAssertEqual(metadata.rating, 3)
+        metadata.rating = 5 // the one field that changes
+
+        _ = try MetadataService.writeSidecar(metadata: metadata, for: file, backupDirectory: tempRoot.appendingPathComponent("backups-rt2"))
+
+        let reparsed = MetadataService.loadMetadata(for: file)
+        XCTAssertEqual(reparsed.rating, 5)
+        XCTAssertEqual(reparsed.caption, "Original caption.")
+        XCTAssertEqual(reparsed.headline, "Original headline")
+        XCTAssertEqual(reparsed.creator, "A. Photographer")
+        XCTAssertEqual(reparsed.copyright, "(c) Tester")
+        XCTAssertEqual(Set(reparsed.keywords), ["Tunis", "street"])
+        XCTAssertEqual(reparsed.colourLabel, .blue)
+
+        let written = try String(contentsOf: sidecar, encoding: .utf8)
+        XCTAssertTrue(written.contains("keep-me"))
+        XCTAssertTrue(written.contains("do-not-touch"))
+        XCTAssertTrue(written.contains("XF 50mm f/2"))
+    }
+
+    func testExportPreservesGPSCoordinates() throws {
+        let source = tempRoot.appendingPathComponent("gps-source.jpg")
+        try writeJPEG(url: source, width: 64, height: 48, make: "FUJIFILM", model: "X-T2",
+                      date: "2026:01:02 03:04:05", gps: (latitude: 36.8065, longitude: 10.1815))
+        let destination = tempRoot.appendingPathComponent("delivery-gps", isDirectory: true)
+        let asset = AssetRecord(
+            volumeID: "volume", folderID: "folder", relativePath: "gps-source.jpg",
+            filename: "gps-source.jpg", fileExtension: "jpg", kind: .jpeg,
+            fileSize: 1000, mtimeNS: 1
+        )
+        let item = ExportJobItem(
+            asset: asset, sourceURL: source, available: true,
+            metadata: PhotoMetadata(caption: "GPS carry"),
+            adjustments: Adjustments(), existingXMPPacket: nil
+        )
+        let preset = ExportPreset(id: "test-gps", name: "Test GPS", maxBytes: 250_000, maxDimension: 64)
+        let report = ExportService.export(items: [item], destination: destination, preset: preset)
+        XCTAssertEqual(report.exportedCount, 1)
+        let result = try XCTUnwrap(report.results.first)
+        let output = try XCTUnwrap(result.outputPath).withCString { URL(fileURLWithPath: String(cString: $0)) }
+        let meta = BrowsePipeline.readImageMetadata(url: output)
+        XCTAssertEqual(meta.gpsLatitude ?? 0, 36.8065, accuracy: 0.001)
+        XCTAssertEqual(meta.gpsLongitude ?? 0, 10.1815, accuracy: 0.001)
+    }
+
     // MARK: - Metadata
 
     func testSidecarPreservesUnknownNamespaceAndFields() throws {
@@ -526,7 +638,7 @@ final class PHOTOTests: XCTestCase {
         return context.makeImage()!
     }
 
-    private func writeJPEG(url: URL, width: Int, height: Int, make: String? = nil, model: String? = nil, date: String? = nil) throws {
+    private func writeJPEG(url: URL, width: Int, height: Int, make: String? = nil, model: String? = nil, date: String? = nil, gps: (latitude: Double, longitude: Double)? = nil) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let image = makeCGImage(width: width, height: height)
         let clean = NSMutableData()
@@ -534,11 +646,11 @@ final class PHOTOTests: XCTestCase {
         CGImageDestinationAddImage(destination, image, ["LossyCompressionQuality": 0.9] as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         var jpeg = Data(clean)
-        if make != nil || model != nil || date != nil {
+        if make != nil || model != nil || date != nil || gps != nil {
             // ImageIO's JPEG encoder drops TIFF/EXIF dictionaries passed via
             // CGImageDestination on this SDK, so fixtures splice a minimal
             // EXIF APP1 segment in by hand (same technique as production XMP).
-            let segment = makeEXIFAPP1Segment(make: make, model: model, date: date, width: width, height: height)
+            let segment = makeEXIFAPP1Segment(make: make, model: model, date: date, width: width, height: height, gps: gps)
             jpeg = splicedEXIF(segment: segment, into: jpeg)
         }
         try jpeg.write(to: url)
@@ -546,7 +658,7 @@ final class PHOTOTests: XCTestCase {
 
     /// Camera-like little-endian EXIF APP1 (IFD0 + EXIF IFD), rich enough
     /// that ImageIO surfaces TIFF/EXIF dictionaries for it.
-    private func makeEXIFAPP1Segment(make: String?, model: String?, date: String?, width: Int, height: Int) -> Data {
+    private func makeEXIFAPP1Segment(make: String?, model: String?, date: String?, width: Int, height: Int, gps: (latitude: Double, longitude: Double)? = nil) -> Data {
         struct PlannedEntry {
             var tag: UInt16
             var type: UInt16 // ASCII=2, SHORT=3, LONG=4, RATIONAL=5, UNDEFINED=7, SRATIONAL=10
@@ -561,6 +673,16 @@ final class PHOTOTests: XCTestCase {
         func signedRationalPayload(_ numerator: Int32, _ denominator: Int32) -> [UInt8] {
             longPayload(UInt32(bitPattern: numerator)) + longPayload(UInt32(bitPattern: denominator))
         }
+        func dmsPayload(_ decimal: Double) -> [UInt8] {
+            let absolute = abs(decimal)
+            let degrees = Int(absolute)
+            let minutesFloat = (absolute - Double(degrees)) * 60
+            let minutes = Int(minutesFloat)
+            let seconds = Int(((minutesFloat - Double(minutes)) * 60 * 10000).rounded())
+            return rationalPayload(UInt32(degrees), 1)
+                + rationalPayload(UInt32(minutes), 1)
+                + rationalPayload(UInt32(seconds), 10000)
+        }
 
         let ifd0Offset = 8
         var ifd0: [PlannedEntry] = []
@@ -573,6 +695,7 @@ final class PHOTOTests: XCTestCase {
         ifd0.append(PlannedEntry(tag: 305, type: 2, payload: asciiPayload("PHOTO-Test")))
         if let date { ifd0.append(PlannedEntry(tag: 306, type: 2, payload: asciiPayload(date))) }
         ifd0.append(PlannedEntry(tag: 34665, type: 4, payload: [])) // ExifIFD pointer, filled below
+        if gps != nil { ifd0.append(PlannedEntry(tag: 34853, type: 4, payload: [])) } // GPSIFD pointer, filled below
         ifd0.sort { $0.tag < $1.tag }
 
         var exif: [PlannedEntry] = [
@@ -599,17 +722,32 @@ final class PHOTOTests: XCTestCase {
         ])
         exif.sort { $0.tag < $1.tag }
 
+        var gpsEntries: [PlannedEntry] = []
+        if let gps {
+            gpsEntries = [
+                PlannedEntry(tag: 0, type: 1, payload: [2, 2, 0, 0]),
+                PlannedEntry(tag: 1, type: 2, payload: asciiPayload(gps.latitude >= 0 ? "N" : "S")),
+                PlannedEntry(tag: 2, type: 5, payload: dmsPayload(gps.latitude)),
+                PlannedEntry(tag: 3, type: 2, payload: asciiPayload(gps.longitude >= 0 ? "E" : "W")),
+                PlannedEntry(tag: 4, type: 5, payload: dmsPayload(gps.longitude)),
+            ]
+        }
+
         let exifOffset = ifd0Offset + 2 + ifd0.count * 12 + 4
+        let gpsOffset = exifOffset + 2 + exif.count * 12 + 4
         if let pointerIndex = ifd0.firstIndex(where: { $0.tag == 34665 }) {
             ifd0[pointerIndex].payload = longPayload(UInt32(exifOffset))
         }
+        if gps != nil, let gpsPointerIndex = ifd0.firstIndex(where: { $0.tag == 34853 }) {
+            ifd0[gpsPointerIndex].payload = longPayload(UInt32(gpsOffset))
+        }
 
-        let unitSize: [UInt16: Int] = [2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 10: 8]
+        let unitSize: [UInt16: Int] = [1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 7: 1, 10: 8]
         func valueCount(_ entry: PlannedEntry) -> UInt32 {
             UInt32(entry.payload.count) / UInt32(unitSize[entry.type] ?? 1)
         }
 
-        var cursor = exifOffset + 2 + exif.count * 12 + 4
+        var cursor = exifOffset + 2 + exif.count * 12 + 4 + (gpsEntries.isEmpty ? 0 : 2 + gpsEntries.count * 12 + 4)
         var ifd0Offsets: [UInt16: UInt32] = [:]
         var exifOffsets: [UInt16: UInt32] = [:]
         for entry in ifd0 where entry.payload.count > 4 {
@@ -619,6 +757,12 @@ final class PHOTOTests: XCTestCase {
         }
         for entry in exif where entry.payload.count > 4 {
             exifOffsets[entry.tag] = UInt32(cursor)
+            cursor += entry.payload.count
+            if cursor % 2 != 0 { cursor += 1 }
+        }
+        var gpsOffsets: [UInt16: UInt32] = [:]
+        for entry in gpsEntries where entry.payload.count > 4 {
+            gpsOffsets[entry.tag] = UInt32(cursor)
             cursor += entry.payload.count
             if cursor % 2 != 0 { cursor += 1 }
         }
@@ -646,6 +790,7 @@ final class PHOTOTests: XCTestCase {
         u32(UInt32(ifd0Offset))
         writeIFD(ifd0, offsets: ifd0Offsets)
         writeIFD(exif, offsets: exifOffsets)
+        if !gpsEntries.isEmpty { writeIFD(gpsEntries, offsets: gpsOffsets) }
         func place(_ entries: [PlannedEntry], offsets: [UInt16: UInt32]) {
             for entry in entries where entry.payload.count > 4 {
                 guard let offset = offsets[entry.tag] else { continue }
@@ -656,6 +801,7 @@ final class PHOTOTests: XCTestCase {
         }
         place(ifd0, offsets: ifd0Offsets)
         place(exif, offsets: exifOffsets)
+        place(gpsEntries, offsets: gpsOffsets)
 
         var segment: [UInt8] = [0xFF, 0xE1]
         let length = UInt16(2 + 6 + tiff.count)
@@ -667,6 +813,10 @@ final class PHOTOTests: XCTestCase {
     }
 
     private func splicedEXIF(segment: Data, into jpeg: Data) -> Data {
+        spliced(segment: segment, into: jpeg)
+    }
+
+    private func spliced(segment: Data, into jpeg: Data) -> Data {
         var result = [UInt8](jpeg)
         guard result.count > 6, result[0] == 0xFF, result[1] == 0xD8 else { return jpeg }
         var insertAt = 2
@@ -676,6 +826,42 @@ final class PHOTOTests: XCTestCase {
         }
         result.insert(contentsOf: segment, at: insertAt)
         return Data(result)
+    }
+
+    /// Minimal Photoshop-IRB APP13 segment wrapping IPTC-IIM records, as
+    /// produced by agencies/news wires. Deterministic for byte searches.
+    private func iptcAPP13Segment() -> Data {
+        func record(_ dataset: UInt8, _ value: String) -> [UInt8] {
+            var bytes: [UInt8] = [0x1C, 2, dataset, 0, UInt8(value.utf8.count)]
+            bytes.append(contentsOf: value.utf8)
+            return bytes
+        }
+        var iptc: [UInt8] = []
+        iptc.append(contentsOf: record(5, "Test Object"))
+        iptc.append(contentsOf: record(25, "Tunis"))
+        iptc.append(contentsOf: record(25, "portrait"))
+        iptc.append(contentsOf: record(55, "20260102"))
+        iptc.append(contentsOf: record(80, "A. Photographer"))
+        iptc.append(contentsOf: record(105, "Headline One"))
+        iptc.append(contentsOf: record(110, "Agency Credit"))
+        iptc.append(contentsOf: record(115, "Source Desk"))
+        iptc.append(contentsOf: record(120, "Caption from IPTC stays."))
+        iptc.append(contentsOf: record(116, "(c) Tester"))
+
+        var irb: [UInt8] = [0x38, 0x42, 0x49, 0x4D, 0x04, 0x04, 0x00, 0x00] // "8BIM", resource 0x0404, empty Pascal name padded to even
+        for shift in stride(from: 24, to: -8, by: -8) {
+            irb.append(UInt8((iptc.count >> shift) & 0xFF))
+        }
+        irb.append(contentsOf: iptc)
+        if iptc.count % 2 != 0 { irb.append(0) }
+
+        var segment: [UInt8] = [0xFF, 0xED]
+        let payload = Array("Photoshop 3.0\u{0}".utf8) + irb
+        let length = UInt16(payload.count + 2)
+        segment.append(UInt8((length >> 8) & 0xFF))
+        segment.append(UInt8(length & 0xFF))
+        segment.append(contentsOf: payload)
+        return Data(segment)
     }
 
     private func scanBytes(of data: Data) -> Data {
