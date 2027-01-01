@@ -1,0 +1,12 @@
+# Xcode and CI build products
+build/
+DerivedData/
+.build/
+*.xcuserdatad
+xcuserdata/
+
+# Rust build products (the crate source stays in git; target/ does not)
+Rust/photocore/target/
+
+# macOS metadata
+.DS_Store

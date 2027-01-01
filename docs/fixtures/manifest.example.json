@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "comment": "EXAMPLE ONLY — real entries are added at M2 with verified URLs, licences and SHA-256 hashes. Fixtures are fetched selectively by scripts/fetch-fixtures.sh and never committed in bulk.",
+  "fixtures": [
+    {
+      "id": "fuji-xh2s-lossless",
+      "manufacturer": "FUJIFILM",
+      "model": "X-H2S",
+      "raw_format": "RAF",
+      "compression": "lossless",
+      "bit_depth": 14,
+      "source_url": "https://raw.pixls.us/EXAMPLE-PLACEHOLDER",
+      "licence": "CC0-1.0 (verify per file at adoption)",
+      "sha256": "REPLACE_WITH_VERIFIED_HASH_AT_M2",
+      "bytes": 0,
+      "companion_jpeg": true,
+      "milestones": ["M2", "M5"]
+    },
+    {
+      "id": "fuji-xt2-uncompressed",
+      "manufacturer": "FUJIFILM",
+      "model": "X-T2",
+      "raw_format": "RAF",
+      "compression": "uncompressed",
+      "bit_depth": 14,
+      "source_url": "https://raw.pixls.us/EXAMPLE-PLACEHOLDER",
+      "licence": "CC0-1.0 (verify per file at adoption)",
+      "sha256": "REPLACE_WITH_VERIFIED_HASH_AT_M2",
+      "bytes": 0,
+      "companion_jpeg": true,
+      "milestones": ["M2"]
+    }
+  ]
+}

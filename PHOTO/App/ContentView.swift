@@ -1,0 +1,750 @@
+import SwiftUI
+
+struct ContentView: View {
+    @EnvironmentObject private var state: AppState
+    @State private var section: WorkflowSection? = .browse
+    @State private var searchText = ""
+
+    private var filteredAssets: [AssetRecord] {
+        let query = searchText.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !query.isEmpty else { return state.assets }
+        return state.assets.filter {
+            $0.filename.lowercased().contains(query)
+                || ($0.cameraModel?.lowercased().contains(query) ?? false)
+                || ($0.cameraMake?.lowercased().contains(query) ?? false)
+        }
+    }
+
+    var body: some View {
+        NavigationSplitView {
+            List(WorkflowSection.allCases, selection: $section) { item in
+                Label(item.rawValue, systemImage: item.systemImage)
+                    .tag(item)
+            }
+            .navigationTitle("PHOTO")
+            .frame(minWidth: 190)
+        } detail: {
+            VStack(spacing: 0) {
+                sectionContent
+                Divider()
+                statusBar
+            }
+            .searchable(text: $searchText, prompt: "Filename, make or model")
+            .frame(minWidth: 760, minHeight: 540)
+        }
+    }
+
+    @ViewBuilder
+    private var sectionContent: some View {
+        switch section ?? .browse {
+        case .ingest:
+            IngestSectionView(state: state)
+        case .browse:
+            BrowseSectionView(state: state, assets: filteredAssets, cullMode: false)
+        case .cull:
+            BrowseSectionView(state: state, assets: filteredAssets, cullMode: true)
+        case .refine:
+            RefineSectionView(state: state)
+        case .metadata:
+            MetadataSectionView(state: state)
+        case .export:
+            ExportSectionView(state: state)
+        case .settings:
+            SettingsSectionView(state: state)
+        }
+    }
+
+    private var statusBar: some View {
+        HStack(spacing: 8) {
+            if state.isBusy {
+                ProgressView().controlSize(.small)
+            }
+            Text(state.statusMessage)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer()
+            Text("\(state.assets.count) photo(s)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+}
+
+// MARK: - Shared helpers
+
+private func starString(_ rating: Int?) -> String {
+    let filled = min(5, max(0, rating ?? 0))
+    return String(repeating: "★", count: filled) + String(repeating: "☆", count: 5 - filled)
+}
+
+private func byteString(_ bytes: Int64?) -> String {
+    guard let bytes else { return "—" }
+    return ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+}
+
+private func optionalTextBinding(
+    get: @escaping () -> String?,
+    set: @escaping (String?) -> Void
+) -> Binding<String> {
+    Binding(
+        get: { get() ?? "" },
+        set: { set($0.isEmpty ? nil : $0) }
+    )
+}
+
+// MARK: - Browse / Cull
+
+private struct BrowseSectionView: View {
+    @ObservedObject var state: AppState
+    let assets: [AssetRecord]
+    let cullMode: Bool
+
+    var body: some View {
+        HSplitView {
+            ScrollView {
+                if assets.isEmpty {
+                    VStack(spacing: 10) {
+                        Image(systemName: "photo.on.rectangle.angled")
+                            .font(.system(size: 40))
+                            .foregroundStyle(.secondary)
+                        Text("No photos in the catalog yet.")
+                            .foregroundStyle(.secondary)
+                        Text("Use 01 Ingest to scan a folder on a volume in place, or copy-ingest from a card.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 280)
+                } else {
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: cullMode ? 190 : 150), spacing: 12)],
+                        spacing: 14
+                    ) {
+                        ForEach(assets) { asset in
+                            AssetCell(
+                                asset: asset,
+                                isSelected: state.selectedAssetID == asset.id,
+                                image: state.thumbnail(for: asset),
+                                available: state.isAvailable(asset)
+                            )
+                            .onTapGesture { state.select(asset) }
+                        }
+                    }
+                    .padding(12)
+                }
+            }
+            .frame(minWidth: 380)
+
+            InspectorView(state: state, cullMode: cullMode)
+                .frame(minWidth: 270, idealWidth: 300, maxWidth: 360)
+        }
+    }
+}
+
+private struct AssetCell: View {
+    let asset: AssetRecord
+    let isSelected: Bool
+    let image: NSImage?
+    let available: Bool
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+                if let image {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    Image(systemName: available ? "photo" : "exclamationmark.triangle")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
+                if asset.flag == .reject {
+                    VStack {
+                        Spacer()
+                        Text("Rejected")
+                            .font(.caption2.bold())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(.red.opacity(0.85), in: Capsule())
+                            .foregroundStyle(.white)
+                            .padding(6)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            .frame(height: 120)
+            .clipped()
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(isSelected ? Color.accentColor : Color.clear, lineWidth: 2)
+            )
+            Text(asset.filename)
+                .font(.caption)
+                .lineLimit(1)
+            HStack(spacing: 6) {
+                Text(starString(asset.rating))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                if !available {
+                    Text("Offline")
+                        .font(.caption2.bold())
+                        .foregroundStyle(.orange)
+                }
+            }
+        }
+    }
+}
+
+private struct InspectorView: View {
+    @ObservedObject var state: AppState
+    let cullMode: Bool
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if let asset = state.selectedAsset {
+                    if let image = state.thumbnail(for: asset) {
+                        Image(nsImage: image)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(maxHeight: 220)
+                            .cornerRadius(6)
+                    }
+                    Group {
+                        Text(asset.filename).font(.headline)
+                        LabeledContent("Folder", value: asset.relativePath)
+                        LabeledContent("Volume", value: state.volumeName(for: asset))
+                        LabeledContent("Captured", value: asset.captureTime ?? "—")
+                        LabeledContent("Camera", value: [asset.cameraMake, asset.cameraModel]
+                            .compactMap { $0 }.joined(separator: " ").nonEmptyOrDash)
+                        LabeledContent("Size", value: byteString(asset.fileSize))
+                        LabeledContent("Status", value: state.isAvailable(asset) ? "Online" : "Offline — relink needed")
+                    }
+                    .font(.callout)
+
+                    Divider()
+                    MetadataFieldsView(state: state)
+                    if cullMode {
+                        Text("Cull: picks live in the catalog (XMP stores stars/reject only). Use Save Metadata to write stars, labels, captions and keywords into the original.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("Select a photo to inspect it.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(14)
+        }
+    }
+}
+
+private extension String {
+    var nonEmptyOrDash: String { isEmpty ? "—" : self }
+}
+
+/// Editable PhotoMetadata fields shared by the inspector and Metadata section.
+private struct MetadataFieldsView: View {
+    @ObservedObject var state: AppState
+
+    private var draft: PhotoMetadata { state.metadataDraft }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            captionField("Caption", keyPath: \.caption)
+            captionField("Headline", keyPath: \.headline)
+            captionField("Creator", keyPath: \.creator)
+            captionField("Copyright", keyPath: \.copyright)
+
+            TextField("Keywords (comma separated)", text: Binding(
+                get: { draft.keywords.joined(separator: ", ") },
+                set: { state.metadataDraft.keywords = splitList($0) }
+            ))
+            .textFieldStyle(.roundedBorder)
+
+            TextField("Hierarchical keywords (a|b, a|c)", text: Binding(
+                get: { draft.hierarchicalKeywords.joined(separator: ", ") },
+                set: { state.metadataDraft.hierarchicalKeywords = splitList($0) }
+            ))
+            .textFieldStyle(.roundedBorder)
+
+            Picker("Rating", selection: Binding(
+                get: { draft.rating ?? 0 },
+                set: { state.metadataDraft.rating = $0 == 0 ? nil : $0 }
+            )) {
+                Text("Unrated").tag(0)
+                ForEach(1...5, id: \.self) { Text(starString($0)).tag($0) }
+            }
+
+            Picker("Flag", selection: Binding<ImageFlag?>(
+                get: { draft.flag },
+                set: { state.metadataDraft.flag = $0 }
+            )) {
+                Text("None").tag(Optional<ImageFlag>.none)
+                Text("Pick (catalog only)").tag(Optional(ImageFlag.pick))
+                Text("Reject").tag(Optional(ImageFlag.reject))
+            }
+
+            Picker("Colour label", selection: Binding<ColourLabel?>(
+                get: { draft.colourLabel },
+                set: { state.metadataDraft.colourLabel = $0; state.metadataDraft.externalLabelRaw = nil }
+            )) {
+                Text("None").tag(Optional<ColourLabel>.none)
+                ForEach(ColourLabel.allCases, id: \.self) { label in
+                    Text(label.defaultDisplayName).tag(Optional(label))
+                }
+            }
+
+            if draft.colourLabel == nil, let raw = draft.externalLabelRaw {
+                captionField("External label (preserved verbatim)", keyPath: \.externalLabelRaw)
+                    .help("Unknown label '\(raw)' from another tool; saved back unchanged unless you pick a label above.")
+            }
+
+            HStack(spacing: 8) {
+                TextField("GPS latitude", text: Binding(
+                    get: { draft.gpsLatitude.map { String($0) } ?? "" },
+                    set: { state.metadataDraft.gpsLatitude = Double($0) }
+                ))
+                .textFieldStyle(.roundedBorder)
+                TextField("GPS longitude", text: Binding(
+                    get: { draft.gpsLongitude.map { String($0) } ?? "" },
+                    set: { state.metadataDraft.gpsLongitude = Double($0) }
+                ))
+                .textFieldStyle(.roundedBorder)
+            }
+
+            Button("Save Metadata to Original") {
+                state.saveMetadataToOriginal()
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(state.selectedAsset == nil)
+        }
+    }
+
+    private func captionField(_ title: String, keyPath: WritableKeyPath<PhotoMetadata, String?>) -> some View {
+        TextField(title, text: optionalTextBinding(
+            get: { state.metadataDraft[keyPath: keyPath] },
+            set: { state.metadataDraft[keyPath: keyPath] = $0 }
+        ))
+        .textFieldStyle(.roundedBorder)
+    }
+
+    private func splitList(_ text: String) -> [String] {
+        text.split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+}
+
+// MARK: - Ingest
+
+private struct IngestSectionView: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Ingest copies or indexes originals without moving them. Scan-in-place indexes files where they are; copy-ingest verifies every copied file by SHA-256 before indexing it.")
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 10) {
+                    Button("Scan Folder in Place…") { state.scanFolderInPlace() }
+                        .buttonStyle(.borderedProminent)
+                    Button("Copy-Ingest from Card…") { state.copyIngestFromCard() }
+                }
+
+                Divider()
+                Text("Volumes").font(.headline)
+                if state.volumes.isEmpty {
+                    Text("No volumes registered yet. Scanning a folder registers its volume automatically.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(state.volumes) { volume in
+                        HStack(spacing: 10) {
+                            Image(systemName: "externaldrive")
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(volume.userLabel ?? volume.name).fontWeight(.medium)
+                                Text(volume.rootPath ?? "—")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text("\(byteString(volume.totalBytes)) total · \(byteString(volume.freeBytes)) free")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            let online = volume.rootPath.map { FileManager.default.fileExists(atPath: $0) } ?? false
+                            Text(online ? "Mounted" : "Offline")
+                                .font(.caption.bold())
+                                .foregroundStyle(online ? Color.green : Color.orange)
+                        }
+                        .padding(8)
+                        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+
+                Divider()
+                Text("Relink offline photos").font(.headline)
+                Text("If a volume was renamed, moved or replaced, PHOTO scores candidate files by evidence (identity, path, size, timestamps, fingerprints). Nothing relinks automatically below the safety thresholds — you confirm each one.")
+                    .foregroundStyle(.secondary)
+                Button("Find Relink Candidates…") { state.findRelinkCandidates() }
+                    .buttonStyle(.bordered)
+
+                ForEach(state.relinkCandidates) { candidate in
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(state.assets.first { $0.id == candidate.assetID }?.filename ?? "Unknown photo")
+                                .fontWeight(.medium)
+                            Text(candidate.candidatePath)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Text("\(candidate.score)")
+                            .font(.headline.monospaced())
+                        Text(scoreLabel(candidate.score))
+                            .font(.caption.bold())
+                            .foregroundStyle(scoreColor(candidate.score))
+                        Button("Apply") { state.applyRelink(candidate) }
+                            .disabled(candidate.score < 60)
+                    }
+                    .padding(8)
+                    .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: 760, alignment: .leading)
+        }
+    }
+
+    private func scoreLabel(_ score: Int) -> String {
+        if score >= 90 { return "Auto-linkable" }
+        if score >= 60 { return "Needs confirmation" }
+        return "Insufficient evidence"
+    }
+
+    private func scoreColor(_ score: Int) -> Color {
+        if score >= 90 { return .green }
+        if score >= 60 { return .orange }
+        return .secondary
+    }
+}
+
+// MARK: - Refine
+
+private struct RefineSectionView: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        HSplitView {
+            VStack(spacing: 10) {
+                if let data = state.refineImageData, let image = NSImage(data: data) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFit()
+                        .cornerRadius(8)
+                } else if let asset = state.selectedAsset, let thumb = state.thumbnail(for: asset) {
+                    Image(nsImage: thumb)
+                        .resizable()
+                        .scaledToFit()
+                        .cornerRadius(8)
+                    Text("Embedded preview shown. Rendering uses the full RAW decode (Apple CIRAWFilter) — that decode happens only here, never while browsing.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 40))
+                        .foregroundStyle(.secondary)
+                    Text(state.selectedAsset == nil ? "Select a photo in Browse first." : "The selected original is offline.")
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .frame(minWidth: 400)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Adjustments").font(.headline)
+                    slider("Exposure", value: \.exposure, range: -3...3, step: 0.05, format: "%.2f EV")
+                    slider("Temperature", value: \.temperature, range: 2000...12000, step: 50, format: "%.0f K")
+                    slider("Tint", value: \.tint, range: -100...100, step: 1, format: "%.0f")
+                    slider("Brightness", value: \.brightness, range: -0.5...0.5, step: 0.01, format: "%.2f")
+                    slider("Contrast", value: \.contrast, range: 0.25...2, step: 0.01, format: "%.2f")
+                    slider("Saturation", value: \.saturation, range: 0...2, step: 0.01, format: "%.2f")
+                    slider("Sharpness", value: \.sharpness, range: 0...1, step: 0.01, format: "%.2f")
+                    slider("Luminance noise reduction", value: \.luminanceNoiseReduction, range: 0...1, step: 0.01, format: "%.2f")
+                    slider("Colour noise reduction", value: \.colorNoiseReduction, range: 0...1, step: 0.01, format: "%.2f")
+
+                    HStack(spacing: 10) {
+                        Button("Render Preview") { state.renderRefine() }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(state.selectedAsset == nil)
+                        Button("Save Adjustments") { state.saveAdjustments() }
+                            .disabled(state.selectedAsset == nil)
+                        Button("Reset") { state.adjustmentsDraft = Adjustments() }
+                    }
+                    Text("Adjustments are stored in the catalog with the asset and applied again at render and export time. Originals are never modified by Refine.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(16)
+            }
+            .frame(minWidth: 280, idealWidth: 320)
+        }
+    }
+
+    private func slider(
+        _ title: String,
+        value keyPath: WritableKeyPath<Adjustments, Double>,
+        range: ClosedRange<Double>,
+        step: Double,
+        format: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title).font(.callout)
+                Spacer()
+                Text(String(format: format, state.adjustmentsDraft[keyPath: keyPath]))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+            Slider(
+                value: Binding(
+                    get: { state.adjustmentsDraft[keyPath: keyPath] },
+                    set: { state.adjustmentsDraft[keyPath: keyPath] = $0 }
+                ),
+                in: range,
+                step: step
+            )
+        }
+    }
+}
+
+// MARK: - Metadata section
+
+private struct MetadataSectionView: View {
+    @ObservedObject var state: AppState
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Metadata").font(.headline)
+                if let asset = state.selectedAsset {
+                    Text("\(asset.filename) · \(state.volumeName(for: asset))")
+                        .foregroundStyle(.secondary)
+                    MetadataFieldsView(state: state)
+                    Text("RAW originals keep metadata in an XMP sidecar; JPEG/TIFF originals carry it embedded. Unknown fields from other tools are preserved verbatim, and every write is atomic with a backup — an original is never silently overwritten.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Select a photo in Browse to edit its metadata.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: 640, alignment: .leading)
+        }
+    }
+}
+
+// MARK: - Export
+
+private struct ExportSectionView: View {
+    @ObservedObject var state: AppState
+    @State private var selectedPresetID: String?
+    @State private var destinationURL: URL?
+
+    private var selectedPreset: ExportPreset? {
+        guard let selectedPresetID else { return state.exportPresets.first }
+        return state.exportPresets.first { $0.id == selectedPresetID }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Export & Delivery").font(.headline)
+                Text("Exports are verified JPEGs with embedded XMP. When a size cap is set, encoding searches quality from high to the preset floor and reports honestly if even the floor exceeds the cap.")
+                    .foregroundStyle(.secondary)
+
+                Picker("Preset", selection: Binding(
+                    get: { selectedPreset?.id ?? "" },
+                    set: { selectedPresetID = $0.isEmpty ? nil : $0 }
+                )) {
+                    ForEach(state.exportPresets) { preset in
+                        Text(presetSummary(preset)).tag(preset.id)
+                    }
+                }
+                .frame(maxWidth: 420)
+
+                HStack(spacing: 10) {
+                    Text(destinationURL?.path ?? "No destination chosen")
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Button("Choose Folder…") {
+                        destinationURL = state.pickFolder(prompt: "Export Here", createDirectories: true)
+                    }
+                }
+
+                Button("Export Selected Photo") {
+                    if let preset = selectedPreset, let destination = destinationURL {
+                        state.exportSelected(preset: preset, destination: destination)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(state.selectedAsset == nil || selectedPreset == nil || destinationURL == nil)
+
+                if let report = state.exportReport {
+                    Divider()
+                    Text("Last export").font(.subheadline.bold())
+                    ForEach(report.results) { result in
+                        HStack(spacing: 8) {
+                            Image(systemName: result.status == "completed" ? "checkmark.circle" : "exclamationmark.triangle")
+                                .foregroundStyle(result.status == "completed" ? Color.green : Color.orange)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(result.filename).fontWeight(.medium)
+                                Text("\(result.status) — \(result.message)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: 680, alignment: .leading)
+            .onAppear { if selectedPresetID == nil { selectedPresetID = state.exportPresets.first?.id } }
+        }
+    }
+
+    private func presetSummary(_ preset: ExportPreset) -> String {
+        var parts = [preset.name]
+        if let maxBytes = preset.maxBytes {
+            parts.append("≤ \(byteString(maxBytes))")
+        }
+        parts.append("quality floor \(Int((preset.qualityFloor * 100).rounded()))%")
+        if let maxDimension = preset.maxDimension {
+            parts.append("max \(maxDimension)px")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - Settings
+
+private struct SettingsSectionView: View {
+    @ObservedObject var state: AppState
+
+    private var rustChecksum: String {
+        String(RustBridge.batchChecksum([Data("PHOTO".utf8)]), radix: 16, uppercase: true)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Catalog").font(.headline)
+                LabeledContent("Database", value: state.catalogPath)
+                    .font(.callout)
+                HStack(spacing: 10) {
+                    Button("Verify Integrity") { state.checkIntegrity() }
+                    Button("Back Up Catalog…") { state.backupCatalog() }
+                    if let integrity = state.integrityResult {
+                        Text("Integrity: \(integrity)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                Divider()
+                Text("Camera bodies").font(.headline)
+                Text("Photos whose EXIF make/model match a body here are linked to it automatically at scan time.")
+                    .foregroundStyle(.secondary)
+                ForEach(state.cameraBodies) { body in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("\(body.make) \(body.model)").fontWeight(.medium)
+                            if let nickname = body.nickname {
+                                Text(nickname).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Button("Remove", role: .destructive) { state.deleteCameraBody(body) }
+                    }
+                }
+                HStack(spacing: 8) {
+                    TextField("Make", text: $state.newBodyMake).textFieldStyle(.roundedBorder)
+                    TextField("Model", text: $state.newBodyModel).textFieldStyle(.roundedBorder)
+                    TextField("Nickname (optional)", text: $state.newBodyNickname).textFieldStyle(.roundedBorder)
+                    Button("Add Body") { state.addCameraBody() }
+                        .buttonStyle(.borderedProminent)
+                }
+
+                Divider()
+                Text("RAW resource packs").font(.headline)
+                Text("Optional ICC/DCP/camera resources (≤ 50 MB). A subject and licence reference are required; every import is SHA-256 recorded in the catalog.")
+                    .foregroundStyle(.secondary)
+                ForEach(state.resourcePacks) { pack in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("\(pack.kind) · \(pack.subject)").fontWeight(.medium)
+                            Text("\(pack.status) · \(pack.licenceRef)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Remove", role: .destructive) { state.deleteResourcePack(pack) }
+                    }
+                }
+                HStack(spacing: 8) {
+                    Picker("Kind", selection: $state.packKind) {
+                        Text("ICC profile").tag("icc")
+                        Text("DCP profile").tag("dcp")
+                        Text("JSON data").tag("json")
+                        Text("XMP data").tag("xmp")
+                        Text("Text").tag("txt")
+                    }
+                    .frame(width: 150)
+                    TextField("Subject (camera/lens)", text: $state.packSubject).textFieldStyle(.roundedBorder)
+                    TextField("Licence / source reference", text: $state.packLicence).textFieldStyle(.roundedBorder)
+                    Button("Import File…") { state.importResourcePack() }
+                        .buttonStyle(.borderedProminent)
+                }
+
+                Divider()
+                Text("Diagnostics").font(.headline)
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 24, verticalSpacing: 4) {
+                    GridRow {
+                        Text("Rust bridge ABI").foregroundStyle(.secondary)
+                        Text("\(RustBridge.abiVersion)")
+                    }
+                    GridRow {
+                        Text("Rust batch checksum (\"PHOTO\")").foregroundStyle(.secondary)
+                        Text(rustChecksum).font(.system(.body, design: .monospaced))
+                    }
+                    GridRow {
+                        Text("Full decodes this session").foregroundStyle(.secondary)
+                        Text("\(DecodeCounter.shared.value)")
+                    }
+                }
+                .font(.callout)
+            }
+            .padding(16)
+            .frame(maxWidth: 760, alignment: .leading)
+        }
+    }
+}
+
+#Preview {
+    ContentView()
+        .environmentObject(
+            AppState(
+                catalogURL: FileManager.default.temporaryDirectory
+                    .appendingPathComponent("PHOTO-Preview.sqlite3")
+            )
+        )
+}

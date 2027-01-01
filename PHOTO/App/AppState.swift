@@ -1,0 +1,458 @@
+import AppKit
+import Foundation
+import SwiftUI
+
+/// Main-actor UI state bridging SwiftUI to the catalog actor and services.
+/// Originals are only ever touched through MetadataService (atomic,
+/// backed-up writes) and IngestService (verified copies); the catalog is
+/// the source of truth for flags/picks that XMP cannot represent.
+@MainActor
+final class AppState: ObservableObject {
+    @Published private(set) var assets: [AssetRecord] = []
+    @Published private(set) var volumes: [VolumeRecord] = []
+    @Published var selectedAssetID: String?
+    @Published private(set) var isBusy = false
+    @Published var statusMessage: String = "Ready"
+    @Published var metadataDraft = PhotoMetadata()
+    @Published var adjustmentsDraft = Adjustments()
+    @Published private(set) var refineImageData: Data?
+    @Published private(set) var relinkCandidates: [RelinkCandidateRecord] = []
+    @Published private(set) var exportReport: ExportReport?
+    @Published private(set) var exportPresets: [ExportPreset] = []
+    @Published private(set) var cameraBodies: [CameraBodyRecord] = []
+    @Published private(set) var resourcePacks: [ResourcePackRecord] = []
+    @Published private(set) var catalogPath: String = ""
+    @Published var integrityResult: String?
+
+    // Settings form fields.
+    @Published var newBodyMake = ""
+    @Published var newBodyModel = ""
+    @Published var newBodyNickname = ""
+    @Published var packKind = "icc"
+    @Published var packSubject = ""
+    @Published var packLicence = ""
+
+    let store: CatalogStore
+    let applicationSupport: URL
+    private var thumbnailCache: [String: NSImage] = [:]
+
+    init(catalogURL: URL? = nil) {
+        let base = (try? FileManager.default.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )) ?? FileManager.default.temporaryDirectory
+        applicationSupport = base.appendingPathComponent("PHOTO", isDirectory: true)
+        try? FileManager.default.createDirectory(at: applicationSupport, withIntermediateDirectories: true)
+
+        let url = catalogURL ?? applicationSupport.appendingPathComponent("catalog.sqlite3")
+        catalogPath = url.path
+        if let opened = try? CatalogStore(url: url) {
+            store = opened
+        } else if let fallback = try? CatalogStore(
+            url: FileManager.default.temporaryDirectory.appendingPathComponent("PHOTO-fallback.sqlite3")
+        ) {
+            store = fallback
+            catalogPath = FileManager.default.temporaryDirectory
+                .appendingPathComponent("PHOTO-fallback.sqlite3").path
+            statusMessage = "The Application Support catalog could not be opened; using a temporary catalog instead."
+        } else {
+            fatalError("PHOTO could not open a catalog database")
+        }
+        Task { await reload() }
+    }
+
+    // MARK: - Derived
+
+    var volumesByID: [String: VolumeRecord] {
+        Dictionary(uniqueKeysWithValues: volumes.map { ($0.id, $0) })
+    }
+
+    var selectedAsset: AssetRecord? {
+        guard let selectedAssetID else { return nil }
+        return assets.first { $0.id == selectedAssetID }
+    }
+
+    func assetURL(_ asset: AssetRecord) -> URL? {
+        guard let root = volumesByID[asset.volumeID]?.rootPath else { return nil }
+        return URL(fileURLWithPath: root).appendingPathComponent(asset.relativePath)
+    }
+
+    func isAvailable(_ asset: AssetRecord) -> Bool {
+        guard let url = assetURL(asset) else { return false }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+
+    func volumeName(for asset: AssetRecord) -> String {
+        volumesByID[asset.volumeID]?.userLabel ?? volumesByID[asset.volumeID]?.name ?? "Unknown volume"
+    }
+
+    // MARK: - Thumbnails (embedded preview only; never a full decode)
+
+    func thumbnail(for asset: AssetRecord) -> NSImage? {
+        if let cached = thumbnailCache[asset.id] { return cached }
+        guard let url = assetURL(asset), isAvailable(asset),
+              let cgImage = BrowsePipeline.thumbnail(url: url, maxPixelSize: 320)
+        else { return nil }
+        let image = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
+        thumbnailCache[asset.id] = image
+        return image
+    }
+
+    // MARK: - Loading
+
+    func reload() async {
+        do {
+            volumes = try await store.volumes()
+            assets = try await store.assets()
+            exportPresets = try await store.exportPresets()
+            cameraBodies = try await store.cameraBodies()
+            resourcePacks = try await store.resourcePacks()
+            relinkCandidates = try await store.relinkCandidates()
+            if let selectedAssetID, !assets.contains(where: { $0.id == selectedAssetID }) {
+                self.selectedAssetID = nil
+            }
+        } catch {
+            statusMessage = "Catalog reload failed: \(error.localizedDescription)"
+        }
+    }
+
+    func select(_ asset: AssetRecord) {
+        selectedAssetID = asset.id
+        refineImageData = nil
+        Task {
+            do {
+                if let stored = try await store.metadata(assetID: asset.id) {
+                    metadataDraft = stored
+                } else if let url = assetURL(asset) {
+                    metadataDraft = MetadataService.loadMetadata(for: url)
+                } else {
+                    metadataDraft = PhotoMetadata()
+                }
+            } catch {
+                metadataDraft = PhotoMetadata()
+            }
+            do {
+                adjustmentsDraft = try await store.adjustments(assetID: asset.id) ?? Adjustments()
+            } catch {
+                adjustmentsDraft = Adjustments()
+            }
+        }
+    }
+
+    // MARK: - Ingest
+
+    func scanFolderInPlace() {
+        guard let folder = pickFolder(prompt: "Scan Folder") else { return }
+        runScan(folderURL: folder, copyDestinationRoot: nil)
+    }
+
+    func copyIngestFromCard() {
+        guard let source = pickFolder(prompt: "Copy From") else { return }
+        guard let destination = pickFolder(prompt: "Copy To", createDirectories: true) else { return }
+        runScan(folderURL: source, copyDestinationRoot: destination)
+    }
+
+    private func runScan(folderURL: URL, copyDestinationRoot: URL?) {
+        isBusy = true
+        statusMessage = "Working on \(folderURL.path)…"
+        let store = self.store
+        Task {
+            do {
+                let summary = try await Task.detached {
+                    try await IngestService.scan(
+                        folderURL: folderURL,
+                        copyDestinationRoot: copyDestinationRoot,
+                        store: store
+                    )
+                }.value
+                await reload()
+                var message = copyDestinationRoot == nil
+                    ? "Scanned \(summary.filesSeen) file(s); indexed \(summary.filesIndexed)."
+                    : "Copied \(summary.filesCopied) file(s); verified \(summary.filesVerified) by SHA-256; indexed \(summary.filesIndexed)."
+                if let firstError = summary.errors.first {
+                    message += " First problem: \(firstError)"
+                }
+                statusMessage = message
+            } catch {
+                statusMessage = "Ingest failed: \(error.localizedDescription)"
+            }
+            isBusy = false
+        }
+    }
+
+    // MARK: - Metadata
+
+    func saveMetadataToOriginal() {
+        guard let asset = selectedAsset, let url = assetURL(asset) else {
+            statusMessage = "Select a photo first."
+            return
+        }
+        guard isAvailable(asset) else {
+            statusMessage = "The original for \(asset.filename) is offline; metadata can only be queued in the catalog. Reconnect its volume, then save."
+            return
+        }
+        let metadata = metadataDraft
+        let assetID = asset.id
+        let backupDirectory = applicationSupport.appendingPathComponent("backups", isDirectory: true)
+        isBusy = true
+        Task {
+            do {
+                let hash = try MetadataService.applyToOriginal(
+                    metadata: metadata,
+                    fileURL: url,
+                    backupDirectory: backupDirectory
+                )
+                try await store.updateAssetUserFields(
+                    id: assetID,
+                    rating: metadata.rating,
+                    flag: metadata.flag,
+                    colourLabel: metadata.colourLabel,
+                    externalLabelRaw: metadata.externalLabelRaw
+                )
+                try await store.replaceMetadata(assetID: assetID, metadata: metadata, sourceHash: hash)
+                await reload()
+                statusMessage = "Metadata written to \(url.lastPathComponent) and verified (SHA-256 \(String(hash.prefix(12)))…)."
+            } catch {
+                statusMessage = "Metadata save failed: \(error.localizedDescription)"
+            }
+            isBusy = false
+        }
+    }
+
+    // MARK: - Refine
+
+    func renderRefine() {
+        guard let asset = selectedAsset, let url = assetURL(asset), isAvailable(asset) else {
+            statusMessage = "The selected original is offline, so it cannot be rendered."
+            return
+        }
+        let adjustments = adjustmentsDraft
+        isBusy = true
+        Task {
+            let data = await Task.detached { () -> Data? in
+                guard let cgImage = RefineService.render(url: url, adjustments: adjustments, maxDimension: 1600) else {
+                    return nil
+                }
+                return ExportService.jpegData(image: cgImage, quality: 0.92)
+            }.value
+            refineImageData = data
+            statusMessage = data == nil
+                ? "Refine render failed for \(asset.filename) (unsupported RAW decoder?)."
+                : "Refine preview rendered from \(asset.filename)."
+            isBusy = false
+        }
+    }
+
+    func saveAdjustments() {
+        guard let asset = selectedAsset else {
+            statusMessage = "Select a photo first."
+            return
+        }
+        let adjustments = adjustmentsDraft
+        let assetID = asset.id
+        Task {
+            do {
+                try await store.saveAdjustments(assetID: assetID, adjustments: adjustments)
+                statusMessage = "Adjustments saved to the catalog for \(asset.filename)."
+            } catch {
+                statusMessage = "Saving adjustments failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - Relink
+
+    func findRelinkCandidates() {
+        guard let folder = pickFolder(prompt: "Replacement Folder") else { return }
+        let missing = assets.filter { !isAvailable($0) }
+        guard !missing.isEmpty else {
+            statusMessage = "Every catalogued original is reachable; nothing needs relinking."
+            return
+        }
+        let byID = volumesByID
+        let store = self.store
+        isBusy = true
+        Task {
+            do {
+                let root = VolumeIdentity.root(for: folder)
+                let found = try await Task.detached {
+                    try await RelinkService.generateCandidates(
+                        assets: missing,
+                        volumesByID: byID,
+                        replacementFolder: folder,
+                        volumeRoot: root,
+                        store: store
+                    )
+                }.value
+                await reload()
+                statusMessage = "Found \(found.count) relink candidate(s) for \(missing.count) offline photo(s). Review each score before applying."
+            } catch {
+                statusMessage = "Relink search failed: \(error.localizedDescription)"
+            }
+            isBusy = false
+        }
+    }
+
+    func applyRelink(_ candidate: RelinkCandidateRecord) {
+        guard let asset = assets.first(where: { $0.id == candidate.assetID }) else { return }
+        Task {
+            do {
+                _ = try await RelinkService.apply(candidate: candidate, to: asset, store: store)
+                thumbnailCache.removeValue(forKey: asset.id)
+                await reload()
+                statusMessage = "Relinked \(asset.filename) to \(candidate.candidatePath) (evidence score \(candidate.score))."
+            } catch {
+                statusMessage = "Relink failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - Export
+
+    func exportSelected(preset: ExportPreset, destination: URL) {
+        guard let asset = selectedAsset, let url = assetURL(asset) else {
+            statusMessage = "Select a photo with a known volume path to export."
+            return
+        }
+        let item = ExportJobItem(
+            asset: asset,
+            sourceURL: url,
+            available: isAvailable(asset),
+            metadata: metadataDraft,
+            adjustments: adjustmentsDraft,
+            existingXMPPacket: nil
+        )
+        isBusy = true
+        Task {
+            let report = await Task.detached {
+                ExportService.export(items: [item], destination: destination, preset: preset)
+            }.value
+            exportReport = report
+            statusMessage = report.results.first.map {
+                "\($0.filename): \($0.status) — \($0.message)"
+            } ?? "Export finished."
+            isBusy = false
+        }
+    }
+
+    // MARK: - Settings
+
+    func checkIntegrity() {
+        Task {
+            integrityResult = (try? await store.integrityCheck()) ?? "unavailable"
+        }
+    }
+
+    func backupCatalog() {
+        Task {
+            do {
+                let url = try await store.backupCatalog()
+                statusMessage = "Catalog backup written to \(url.path)"
+            } catch {
+                statusMessage = "Catalog backup failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func addCameraBody() {
+        let make = newBodyMake.trimmingCharacters(in: .whitespaces)
+        let model = newBodyModel.trimmingCharacters(in: .whitespaces)
+        guard !make.isEmpty, !model.isEmpty else {
+            statusMessage = "Camera make and model are required."
+            return
+        }
+        let nickname = newBodyNickname.trimmingCharacters(in: .whitespaces)
+        Task {
+            do {
+                try await store.addCameraBody(CameraBodyRecord(
+                    make: make,
+                    model: model,
+                    nickname: nickname.isEmpty ? nil : nickname
+                ))
+                newBodyMake = ""; newBodyModel = ""; newBodyNickname = ""
+                await reload()
+                statusMessage = "Camera body added; future scans will link matching photos to it."
+            } catch {
+                statusMessage = "Adding camera body failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func deleteCameraBody(_ body: CameraBodyRecord) {
+        Task {
+            do {
+                try await store.deleteCameraBody(id: body.id)
+                await reload()
+                statusMessage = "Camera body removed (photos keep their EXIF make/model text)."
+            } catch {
+                statusMessage = "Removing camera body failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func importResourcePack() {
+        guard let file = pickFile(prompt: "Import") else { return }
+        let subject = packSubject.trimmingCharacters(in: .whitespaces)
+        let licence = packLicence.trimmingCharacters(in: .whitespaces)
+        guard !subject.isEmpty, !licence.isEmpty else {
+            statusMessage = "A resource subject and a licence/source reference are required before import."
+            return
+        }
+        let destination = applicationSupport.appendingPathComponent("ResourcePacks", isDirectory: true)
+        let kind = packKind
+        Task {
+            do {
+                let pack = try CameraSupportService.importPack(
+                    sourceURL: file,
+                    kind: kind,
+                    subject: subject,
+                    licenceRef: licence,
+                    destinationDirectory: destination
+                )
+                try await store.addResourcePack(pack)
+                await reload()
+                statusMessage = "Resource pack installed and hashed (\(String((pack.sha256 ?? "").prefix(12)))…)."
+            } catch {
+                statusMessage = "Resource pack import failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func deleteResourcePack(_ pack: ResourcePackRecord) {
+        Task {
+            CameraSupportService.removePackFile(pack)
+            do {
+                try await store.deleteResourcePack(id: pack.id)
+                await reload()
+                statusMessage = "Resource pack removed."
+            } catch {
+                statusMessage = "Removing resource pack failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - Panels
+
+    func pickFolder(prompt: String, createDirectories: Bool = false) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = createDirectories
+        panel.allowsMultipleSelection = false
+        panel.prompt = prompt
+        panel.message = "Choose a folder"
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    func pickFile(prompt: String) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = prompt
+        panel.message = "Choose a resource file (ICC, DCP, JSON, XMP or TXT)"
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+}
