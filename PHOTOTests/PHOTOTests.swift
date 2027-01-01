@@ -1106,4 +1106,60 @@ final class PHOTOTests: XCTestCase {
         XCTAssertNil(WorkflowSection.fromCommandLineName("nope"))
         XCTAssertNil(WorkflowSection.fromCommandLineName(nil))
     }
+
+    // MARK: - Import review & copy (V12)
+
+    func testImportCopySelectedOnlyVerifiesAndIndexes() async throws {
+        let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog-import.sqlite3"))
+        let src = tempRoot.appendingPathComponent("card", isDirectory: true)
+        let dst = tempRoot.appendingPathComponent("library", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try writeJPEG(url: src.appendingPathComponent("DSC0001.jpg"), width: 32, height: 24)
+        try writeJPEG(url: src.appendingPathComponent("DSC0002.jpg"), width: 32, height: 24)
+        try writeJPEG(url: src.appendingPathComponent("DSC0003.RAF"), width: 32, height: 24)
+        let candidates = IngestService.scanCandidates(sourceURL: src)
+        XCTAssertEqual(candidates.count, 3)
+        let selected = Set(candidates.filter { $0.filename != "DSC0002.jpg" }.map(\.id))
+        let report = try await IngestService.importCopy(candidates: candidates, selectedIDs: selected, destinationRoot: dst, organize: .none, mode: .copyToLibrary, store: store, progress: { _, _ in }, isCancelled: { false })
+        XCTAssertEqual(report.copied, 2)
+        XCTAssertEqual(report.failed, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dst.appendingPathComponent("DSC0001.jpg").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dst.appendingPathComponent("DSC0002.jpg").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: src.appendingPathComponent("DSC0002.jpg").path))
+        let assets = try await store.assets()
+        XCTAssertEqual(assets.count, 2)
+
+        let again = try await IngestService.importCopy(candidates: candidates, selectedIDs: selected, destinationRoot: dst, organize: .none, mode: .copyToLibrary, store: store, progress: { _, _ in }, isCancelled: { false })
+        XCTAssertEqual(again.copied, 0)
+        XCTAssertEqual(again.skippedExistingVerified, 2)
+    }
+
+    func testImportCopyCancellationCopiesNothing() async throws {
+        let store = try CatalogStore(url: tempRoot.appendingPathComponent("catalog-import-cancel.sqlite3"))
+        let src = tempRoot.appendingPathComponent("card-cancel", isDirectory: true)
+        try FileManager.default.createDirectory(at: src, withIntermediateDirectories: true)
+        try writeJPEG(url: src.appendingPathComponent("DSC0001.jpg"), width: 32, height: 24)
+        let candidates = IngestService.scanCandidates(sourceURL: src)
+        let dst = tempRoot.appendingPathComponent("library-cancel", isDirectory: true)
+        let report = try await IngestService.importCopy(candidates: candidates, selectedIDs: Set(candidates.map(\.id)), destinationRoot: dst, organize: .none, mode: .copyToLibrary, store: store, progress: { _, _ in }, isCancelled: { true })
+        XCTAssertTrue(report.cancelled)
+        XCTAssertEqual(report.copied, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dst.appendingPathComponent("DSC0001.jpg").path))
+    }
+
+    func testOrganizeRelativePathByDateAndSubfolder() {
+        let mtime = Date(timeIntervalSince1970: 0)
+        XCTAssertEqual(IngestService.organizeRelativePath(filename: "DSC1.RAF", captureDate: "2026-01-02T03:04:05Z", modificationDate: mtime, organize: .byDate), "2026/01/2026-01-02/DSC1.RAF")
+        XCTAssertEqual(IngestService.organizeRelativePath(filename: "DSC1.RAF", captureDate: nil, modificationDate: Date(timeIntervalSince1970: 1_767_322_800), organize: .byDate), "2026/01/2026-01-02/DSC1.RAF")
+        XCTAssertEqual(IngestService.organizeRelativePath(filename: "DSC1.RAF", captureDate: nil, modificationDate: mtime, organize: .subfolder("Trip / 2026")), "Trip - 2026/DSC1.RAF")
+        XCTAssertEqual(IngestService.organizeRelativePath(filename: "DSC1.RAF", captureDate: nil, modificationDate: mtime, organize: .none), "DSC1.RAF")
+    }
+
+    func testCatalogDatabaseURLResolution() throws {
+        let package = tempRoot.appendingPathComponent("Fieldwork.photo", isDirectory: true)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+        XCTAssertEqual(CatalogStore.databaseURL(forCatalogLocation: package).lastPathComponent, "catalog.sqlite3")
+        let file = tempRoot.appendingPathComponent("catalog.sqlite3")
+        XCTAssertEqual(CatalogStore.databaseURL(forCatalogLocation: file).path, file.path)
+    }
 }

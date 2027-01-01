@@ -15,7 +15,12 @@ guard arguments.count >= 2 else {
 }
 
 let outDir = URL(fileURLWithPath: arguments[1], isDirectory: true)
-try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+do {
+    try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+} catch {
+    fputs("make-demo-photos: cannot create \(outDir.path): \(error)\n", stderr)
+    exit(1)
+}
 
 func rgb(hue: Double, saturation: Double, value: Double) -> (Double, Double, Double) {
     let h = hue.truncatingRemainder(dividingBy: 1.0) * 6.0
@@ -44,8 +49,11 @@ func makeImage(index: Int, width: Int = 900, height: Int = 640) -> CGImage? {
     let (r2, g2, b2) = rgb(hue: hue + 0.35, saturation: 0.8, value: 0.35)
     let top = CGColor(red: r1, green: g1, blue: b1, alpha: 1)
     let bottom = CGColor(red: r2, green: g2, blue: b2, alpha: 1)
-    if let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB)!, colors: [top, bottom] as CFArray, locations: [0, 1]) {
-        context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: CGFloat(height)), options: [])
+    let gradientLocations: [CGFloat] = [0, 1]
+    gradientLocations.withUnsafeBufferPointer { buffer in
+        if let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB)!, colors: [top, bottom] as CFArray, locations: buffer.baseAddress) {
+            context.drawLinearGradient(gradient, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: CGFloat(height)), options: [])
+        }
     }
 
     // Horizon bands
