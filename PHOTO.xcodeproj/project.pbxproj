@@ -7,11 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		AAAAAAAAAAAAAAAAAAAA0050 /* PHOTOApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAA0040 /* PHOTOApp.swift */; };
-		AAAAAAAAAAAAAAAAAAAA0051 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAA0041 /* ContentView.swift */; };
-		AAAAAAAAAAAAAAAAAAAA0052 /* ModuleStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAA0042 /* ModuleStatus.swift */; };
-		AAAAAAAAAAAAAAAAAAAA0053 /* RustBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAA0043 /* RustBridge.swift */; };
-		AAAAAAAAAAAAAAAAAAAA0054 /* PHOTOTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AAAAAAAAAAAAAAAAAAAA0045 /* PHOTOTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -25,18 +20,25 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
-		AAAAAAAAAAAAAAAAAAAA0040 /* PHOTOApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PHOTOApp.swift; sourceTree = "<group>"; };
-		AAAAAAAAAAAAAAAAAAAA0041 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
-		AAAAAAAAAAAAAAAAAAAA0042 /* ModuleStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModuleStatus.swift; sourceTree = "<group>"; };
-		AAAAAAAAAAAAAAAAAAAA0043 /* RustBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RustBridge.swift; sourceTree = "<group>"; };
-		AAAAAAAAAAAAAAAAAAAA0044 /* PHOTO-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "PHOTO-Bridging-Header.h"; sourceTree = "<group>"; };
-		AAAAAAAAAAAAAAAAAAAA0045 /* PHOTOTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PHOTOTests.swift; sourceTree = "<group>"; };
 		AAAAAAAAAAAAAAAAAAAA0046 /* PHOTO.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = PHOTO.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AAAAAAAAAAAAAAAAAAAA0047 /* PHOTOTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = PHOTOTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AAAAAAAAAAAAAAAAAAAA0048 /* photocore.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = photocore.h; sourceTree = "<group>"; };
 		AAAAAAAAAAAAAAAAAAAA0049 /* lib.rs */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.rust; path = lib.rs; sourceTree = "<group>"; };
 		AAAAAAAAAAAAAAAAAAAA004A /* Cargo.toml */ = {isa = PBXFileReference; lastKnownFileType = text; path = Cargo.toml; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		AAAAAAAAAAAAAAAAAAAA0031 /* PHOTO */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = PHOTO;
+			sourceTree = "<group>";
+		};
+		AAAAAAAAAAAAAAAAAAAA0035 /* PHOTOTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = PHOTOTests;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		AAAAAAAAAAAAAAAAAAAA0015 /* Frameworks */ = {
@@ -66,34 +68,6 @@
 			);
 			sourceTree = "<group>";
 		};
-		AAAAAAAAAAAAAAAAAAAA0031 /* PHOTO */ = {
-			isa = PBXGroup;
-			children = (
-				AAAAAAAAAAAAAAAAAAAA0032 /* App */,
-				AAAAAAAAAAAAAAAAAAAA0033 /* Core */,
-				AAAAAAAAAAAAAAAAAAAA0044 /* PHOTO-Bridging-Header.h */,
-			);
-			path = PHOTO;
-			sourceTree = "<group>";
-		};
-		AAAAAAAAAAAAAAAAAAAA0032 /* App */ = {
-			isa = PBXGroup;
-			children = (
-				AAAAAAAAAAAAAAAAAAAA0040 /* PHOTOApp.swift */,
-				AAAAAAAAAAAAAAAAAAAA0041 /* ContentView.swift */,
-			);
-			path = App;
-			sourceTree = "<group>";
-		};
-		AAAAAAAAAAAAAAAAAAAA0033 /* Core */ = {
-			isa = PBXGroup;
-			children = (
-				AAAAAAAAAAAAAAAAAAAA0042 /* ModuleStatus.swift */,
-				AAAAAAAAAAAAAAAAAAAA0043 /* RustBridge.swift */,
-			);
-			path = Core;
-			sourceTree = "<group>";
-		};
 		AAAAAAAAAAAAAAAAAAAA0034 /* Products */ = {
 			isa = PBXGroup;
 			children = (
@@ -101,14 +75,6 @@
 				AAAAAAAAAAAAAAAAAAAA0047 /* PHOTOTests.xctest */,
 			);
 			name = Products;
-			sourceTree = "<group>";
-		};
-		AAAAAAAAAAAAAAAAAAAA0035 /* PHOTOTests */ = {
-			isa = PBXGroup;
-			children = (
-				AAAAAAAAAAAAAAAAAAAA0045 /* PHOTOTests.swift */,
-			);
-			path = PHOTOTests;
 			sourceTree = "<group>";
 		};
 		AAAAAAAAAAAAAAAAAAAA0036 /* photocore */ = {
@@ -153,6 +119,9 @@
 			);
 			dependencies = (
 			);
+			fileSystemSynchronizedGroups = (
+				AAAAAAAAAAAAAAAAAAAA0031 /* PHOTO */,
+			);
 			name = PHOTO;
 			productName = PHOTO;
 			productReference = AAAAAAAAAAAAAAAAAAAA0046 /* PHOTO.app */;
@@ -171,6 +140,9 @@
 			dependencies = (
 				AAAAAAAAAAAAAAAAAAAA0027 /* PBXTargetDependency */,
 			);
+			fileSystemSynchronizedGroups = (
+				AAAAAAAAAAAAAAAAAAAA0035 /* PHOTOTests */,
+			);
 			name = PHOTOTests;
 			productName = PHOTOTests;
 			productReference = AAAAAAAAAAAAAAAAAAAA0047 /* PHOTOTests.xctest */;
@@ -183,8 +155,8 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = 1;
-				LastSwiftUpdateCheck = 1600;
-				LastUpgradeCheck = 1600;
+				LastSwiftUpdateCheck = 1640;
+				LastUpgradeCheck = 1640;
 				TargetAttributes = {
 					AAAAAAAAAAAAAAAAAAAA0010 = {
 						CreatedOnToolsVersion = 16.4;
@@ -196,7 +168,6 @@
 				};
 			};
 			buildConfigurationList = AAAAAAAAAAAAAAAAAAAA0002 /* Build configuration list for PBXProject "PHOTO" */;
-			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -204,6 +175,8 @@
 				Base,
 			);
 			mainGroup = AAAAAAAAAAAAAAAAAAAA0030;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
 			productRefGroup = AAAAAAAAAAAAAAAAAAAA0034 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
@@ -257,10 +230,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				AAAAAAAAAAAAAAAAAAAA0050 /* PHOTOApp.swift in Sources */,
-				AAAAAAAAAAAAAAAAAAAA0051 /* ContentView.swift in Sources */,
-				AAAAAAAAAAAAAAAAAAAA0052 /* ModuleStatus.swift in Sources */,
-				AAAAAAAAAAAAAAAAAAAA0053 /* RustBridge.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -268,7 +237,6 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				AAAAAAAAAAAAAAAAAAAA0054 /* PHOTOTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -424,6 +392,7 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lphotocore",
+					"-lsqlite3",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.ennouriii.PHOTO;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -460,6 +429,7 @@
 				OTHER_LDFLAGS = (
 					"$(inherited)",
 					"-lphotocore",
+					"-lsqlite3",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.ennouriii.PHOTO;
 				PRODUCT_NAME = "$(TARGET_NAME)";
