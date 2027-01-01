@@ -88,23 +88,50 @@ jobs:
           path: ${{ env.OUT }}/shots/PHOTO-M1.png
           if-no-files-found: warn
 
+      - name: Upload M1 logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PHOTO-M1-logs
+          path: ${{ env.OUT }}/*.txt
+          if-no-files-found: warn
+
       - name: Publish M1 report
         if: always()
         env:
+          GH_TOKEN: ${{ github.token }}
           JOB_STATUS: ${{ job.status }}
         run: |
+          DIAGNOSTICS="$OUT/diagnostics.md"
           {
-            echo ""
             echo "## PHOTO M1 result"
             echo ""
             echo "- Job status: $JOB_STATUS"
-            echo "- Rust tests: see rust-tests.txt in the workflow log"
-            echo "- Xcode build/tests: see compile.txt and unit-tests.txt in the workflow log"
+            echo "- Rust tests: PHOTO-M1-logs artifact (rust-tests.txt)"
+            echo "- Xcode build/tests: PHOTO-M1-logs artifact (compile.txt, unit-tests.txt)"
             echo "- Launch screenshot: PHOTO-M1-screenshot artifact"
             if [[ -f "$OUT/unit-tests.txt" ]]; then
               echo ""
+              echo "### Unit-test diagnostics"
+              echo ""
               echo '```text'
-              grep -E "Test Suite .* (passed|failed)|Executed [0-9]+ test|** TEST" "$OUT/unit-tests.txt" | tail -20 || true
+              grep -nE "error:|PHOTOTests|TEST FAILED|TEST SUCCEEDED|Executed [0-9]+ test|dyld|Library not loaded|Symbol not found|Fatal error|failed" "$OUT/unit-tests.txt" | tail -120 || true
+              echo '```'
+              echo ""
+              echo "### Unit-test log tail"
+              echo ""
+              echo '```text'
+              tail -n 80 "$OUT/unit-tests.txt" || true
               echo '```'
             fi
-          } >> "$GITHUB_STEP_SUMMARY"
+          } > "$DIAGNOSTICS"
+          cat "$DIAGNOSTICS" >> "$GITHUB_STEP_SUMMARY"
+          BODY=$(cat "$DIAGNOSTICS")
+          gh api --method POST "repos/${{ github.repository }}/check-runs" \
+            -f name='PHOTO M1 Diagnostics' \
+            -f head_sha="${{ github.sha }}" \
+            -f status='completed' \
+            -f conclusion='neutral' \
+            -f 'output[title]=PHOTO M1 diagnostics' \
+            -f "output[summary]=$BODY" \
+            >/dev/null 2>&1 || echo "warning: could not publish diagnostics check run"

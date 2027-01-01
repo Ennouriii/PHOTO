@@ -1,7 +1,8 @@
 # PHOTO — Architecture Documentation (Pre-Implementation)
 
-**Status:** Proposed for approval. No application implementation has begun beyond the
-existing repository stub (`README.md`, `.github/workflows/build.yml` on `main`).
+**Status:** Approved by the project owner on 2027-01-01. M1 scaffold has been
+implemented and verified in CI; see [11-m1-status.md](11-m1-status.md). Feature
+implementation beyond the M1 skeleton has not begun.
 **Date:** 2027-01-01
 **Repository:** `Ennouriii/PHOTO` (source of truth)
 
@@ -23,6 +24,7 @@ to approve.
 | [08-dependencies-and-licences.md](08-dependencies-and-licences.md) | Library/licence table with ship / oracle / reject verdicts | Approve licence gates |
 | [09-camera-support-and-test-fixtures.md](09-camera-support-and-test-fixtures.md) | Settings → Camera Support; fixture separation & manifest | Approve resource-pack policy |
 | [10-first-prototype-milestones-and-tests.md](10-first-prototype-milestones-and-tests.md) | First vertical slice; M1–M6 measurable acceptance criteria | Approve prototype scope |
+| [11-m1-status.md](11-m1-status.md) | M1 implementation evidence and remaining limitations | Record completion |
 
 ## Non-negotiable principles (in priority order)
 
